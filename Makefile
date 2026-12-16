@@ -21,7 +21,7 @@ help:
 	@echo "  make install-proxy-dev-ci - Install proxy dev dependencies (CI-compatible)"
 	@echo "  make install-test-deps  - Install the full local test environment"
 	@echo "  make install-helm-unittest - Install helm unittest plugin"
-	@echo "  make install-hooks      - Install git hooks (Conventional Commits + Branches)"
+	@echo "  make install-hooks      - Install git hooks (Conventional Commits)"
 	@echo "  make pre-commit         - Run CI-equivalent lint on staged files (run before committing)"
 	@echo "  make format             - Apply ruff format code formatting"
 	@echo "  make format-check       - Check ruff format code formatting (matches CI)"
@@ -105,7 +105,7 @@ install-test-deps: install-proxy-dev
 install-helm-unittest:
 	helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.4.4 || echo "ignore error if plugin exists"
 
-# Install git hooks that enforce Conventional Commits and litellm_<description> branch names.
+# Install the git hook that enforces Conventional Commits.
 # make bootstrap runs this too.
 install-hooks:
 	./scripts/install_git_hooks.sh

@@ -30,15 +30,15 @@ Here are the core requirements for any PR submitted to LiteLLM:
 ```bash
 # Clone the fork
 git clone https://github.com/519lab/unlitelm.git
-cd litellm
+cd unlitelm
 
-# Create a new branch for your feature (see "Commit and Branch Conventions" below)
-git checkout -b litellm_your_feature
+# Create a new branch for your feature
+git checkout -b your-feature
 
 # Install development dependencies
 make install-dev
 
-# Install git hooks that enforce commit + branch conventions (one-time, opt-in)
+# Install the git hook that enforces commit conventions (one-time, opt-in)
 make install-hooks
 
 # Verify your setup works
@@ -47,9 +47,9 @@ make help
 
 That's it! Your local development environment is ready.
 
-## Commit and Branch Conventions
+## Commit Conventions
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), and branches on this fork are named `litellm_<description>` (lowercase letters, digits, `_` and `-`, no `/`). `make bootstrap` installs the local git hooks that enforce both (`make install-hooks` does just that step); `main`, `develop`, `litellm_internal_staging`, `dependabot/*` and `gh-readonly-queue/*` are exempt from the branch check, and `--no-verify` bypasses either hook.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). `make bootstrap` installs the local git hook that enforces this (`make install-hooks` does just that step), and `--no-verify` bypasses it. Branches can have any name.
 
 ### 2. Development Workflow
 
@@ -72,8 +72,8 @@ uv run pytest tests/test_litellm/path/to/test_file.py -v
 git add .
 git commit -m "feat(scope): your descriptive commit message"
 
-# Push and create a PR (branch must be named litellm_<description>; see above)
-git push origin litellm_your_feature
+# Push and create a PR
+git push origin your-feature
 ```
 
 ## Adding Testing
