@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import importlib
 import io
 import json
 import os
@@ -426,6 +427,11 @@ async def test_model_armor_credentials_handling():
         # If google.auth is not installed, skip this test
         pytest.skip("google.auth not installed")
         return
+
+    # google-auth 2.63+ reads the gcloud client-certificate config the first time
+    # google.auth.transport.requests is imported. Import it before open() is
+    # patched below so that probe never sees the mocked service-account file
+    importlib.import_module("google.auth.transport.requests")
 
     # Test with string credentials (file path)
     with patch("os.path.exists", return_value=True):

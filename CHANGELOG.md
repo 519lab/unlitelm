@@ -9,6 +9,9 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Docs
+- `DEMO.md` lists `REDOC_URL` and `NO_REDOC` with the fork's other environment variables. Upstream's settings reference dropped both on 2026-12-10 while the proxy still reads them to place or turn off the ReDoc page, so the documentation and code-quality checks failed on every branch (#212)
+
 ## [3.1.4] - 2026-12-11
 
 ### Fixed
