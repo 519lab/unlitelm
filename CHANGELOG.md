@@ -20,6 +20,8 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ### Dependencies
 - Bump semver to 6.3.2 and 7.8.6 in the npm lockfiles (df569b8)
+- Bump 112 packages (lockfile-only) (c5b02a3)
+- Bump vite from 8.3.4 to 8.3.8 in the dashboard (0e07fb8)
 
 ## [3.1.4] - 2026-12-11
 
