@@ -192,3 +192,5 @@ reads this table as well
 | LLAMACPP_API_BASE | Base URL the llama.cpp schema hook matches against `api_base` to decide which requests to sanitize. Default `http://127.0.0.1:56669` |
 | LITELLM_RESPONSES_CONVERSATION_TTL_SECONDS | Seconds a Responses API conversation stays in the proxy Redis for `previous_response_id` follow-ups. Default `604800` (7 days) |
 | OTLP_ENDPOINT | gRPC collector address for the OTLP span tracer callback. Default `http://localhost:4317` |
+| REDOC_URL | Path the proxy serves its ReDoc API reference at. Takes precedence over `NO_REDOC`. Default `/redoc` |
+| NO_REDOC | Set to `true` to stop serving the ReDoc API reference. Ignored when `REDOC_URL` is set. Default `false` |
