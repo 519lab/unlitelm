@@ -9,8 +9,12 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+- Branches can have any name. The `pre-push` hook that rejected names other than `litellm_<description>` is gone, along with `scripts/create_litellm_branch.sh` and `.ps1`, which added the prefix. The Conventional Commits `commit-msg` hook is unchanged (#213)
+
 ### Docs
 - `DEMO.md` lists `REDOC_URL` and `NO_REDOC` with the fork's other environment variables. Upstream's settings reference dropped both on 2026-12-10 while the proxy still reads them to place or turn off the ReDoc page, so the documentation and code-quality checks failed on every branch (#212)
+- `CONTRIBUTING.md` setup steps change into `unlitelm`, the directory the clone creates, instead of `litellm` (#213)
 
 ## [3.1.4] - 2026-12-11
 
