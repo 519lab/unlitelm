@@ -9,6 +9,20 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [3.1.5] - 2026-12-16
+
+### Changed
+- Branches can have any name. The `pre-push` hook that rejected names other than `litellm_<description>` is gone, along with `scripts/create_litellm_branch.sh` and `.ps1`, which added the prefix. The Conventional Commits `commit-msg` hook is unchanged (#213)
+
+### Docs
+- `DEMO.md` lists `REDOC_URL` and `NO_REDOC` with the fork's other environment variables. Upstream's settings reference dropped both on 2026-12-10 while the proxy still reads them to place or turn off the ReDoc page, so the documentation and code-quality checks failed on every branch (#212)
+- `CONTRIBUTING.md` setup steps change into `unlitelm`, the directory the clone creates, instead of `litellm` (#213)
+
+### Dependencies
+- Bump semver to 6.3.2 and 7.8.6 in the npm lockfiles (df569b8)
+- Bump 112 packages (lockfile-only) (c5b02a3)
+- Bump vite from 8.3.4 to 8.3.8 in the dashboard (0e07fb8)
+
 ## [3.1.4] - 2026-12-11
 
 ### Fixed

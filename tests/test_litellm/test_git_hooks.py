@@ -1,11 +1,10 @@
 """Tests for the repo's git hook scripts in ``.githooks/``.
 
-The hooks enforce Conventional Commits 1.0.0 on the commit-msg path and
-the fork's ``litellm_<description>`` branch naming on the pre-push path. Each hook is exercised here as a
+The commit-msg hook enforces Conventional Commits 1.0.0. It is exercised here as a
 subprocess against representative valid / invalid inputs so that any future
 regex change or accidental edit gets caught by ``make test-unit``.
 
-The hooks are POSIX-ish bash scripts; the test is skipped on Windows where
+The hook is a POSIX-ish bash script; the test is skipped on Windows where
 ``bash`` may not be on PATH.
 """
 
@@ -18,10 +17,6 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _HOOKS_DIR = _REPO_ROOT / ".githooks"
 _COMMIT_MSG_HOOK = _HOOKS_DIR / "commit-msg"
-_PRE_PUSH_HOOK = _HOOKS_DIR / "pre-push"
-
-_ZERO_OID = "0" * 40
-_NONZERO_OID = "abc123abc123abc123abc123abc123abc123abc1"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None,
@@ -30,16 +25,14 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _ensure_hooks_exist():
+def _ensure_hook_exists():
     assert _COMMIT_MSG_HOOK.exists(), f"missing hook: {_COMMIT_MSG_HOOK}"
-    assert _PRE_PUSH_HOOK.exists(), f"missing hook: {_PRE_PUSH_HOOK}"
     # Exec bit may be missing on a fresh clone on case-preserving filesystems;
     # the installer normalizes this, but the test shouldn't depend on having
     # run it.
-    for hook in (_COMMIT_MSG_HOOK, _PRE_PUSH_HOOK):
-        mode = hook.stat().st_mode
-        if not (mode & 0o100):
-            hook.chmod(mode | 0o755)
+    mode = _COMMIT_MSG_HOOK.stat().st_mode
+    if not (mode & 0o100):
+        _COMMIT_MSG_HOOK.chmod(mode | 0o755)
 
 
 def _run_commit_msg(subject: str, tmp_path: Path) -> subprocess.CompletedProcess:
@@ -51,21 +44,6 @@ def _run_commit_msg(subject: str, tmp_path: Path) -> subprocess.CompletedProcess
         text=True,
         check=False,
     )
-
-
-def _run_pre_push(stdin: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["bash", str(_PRE_PUSH_HOOK)],
-        input=stdin,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _ref_line(branch: str, local_oid: str = _NONZERO_OID, remote_oid: str = _ZERO_OID) -> str:
-    ref = f"refs/heads/{branch}"
-    return f"{ref} {local_oid} {ref} {remote_oid}\n"
 
 
 # ----- commit-msg -----------------------------------------------------------
@@ -186,84 +164,4 @@ def test_commit_msg_uses_first_non_comment_line(tmp_path):
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-
-
-# ----- pre-push -------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "litellm_weighted_round_robin",
-        "litellm_security_bumps_2026_11",
-        "litellm_fix-streaming-chunks",
-        "litellm_2026_release",
-    ],
-)
-def test_pre_push_accepts_fork_branches(branch):
-    result = _run_pre_push(_ref_line(branch))
-    assert result.returncode == 0, f"hook rejected a valid branch:\n  branch: {branch!r}\n  stderr: {result.stderr}"
-
-
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "random-branch-name",
-        "feature/weighted-round-robin",
-        "claude/fix-streaming",
-        "litellm_fix/optimize-streaming",
-        "litellm_",
-        "litellm__double_underscore_start",
-        "litellm_Upper_Case",
-        "LITELLM_shouting",
-        "xlitellm_prefixed",
-    ],
-)
-def test_pre_push_rejects_non_fork_branches(branch):
-    result = _run_pre_push(_ref_line(branch))
-    assert result.returncode == 1, f"hook accepted an invalid branch:\n  branch: {branch!r}\n  stderr: {result.stderr}"
-    assert "litellm_ branch convention" in result.stderr
-
-
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "main",
-        "develop",
-        "litellm_internal_staging",
-        "dependabot/github_actions/foo",
-        "gh-readonly-queue/main/abc123",
-    ],
-)
-def test_pre_push_bypasses_protected_branches(branch):
-    result = _run_pre_push(_ref_line(branch))
-    assert result.returncode == 0, f"protected branch was rejected:\n  branch: {branch!r}\n  stderr: {result.stderr}"
-
-
-def test_pre_push_skips_tag_pushes():
-    line = f"refs/tags/v1 {_NONZERO_OID} refs/tags/v1 {_ZERO_OID}\n"
-    result = _run_pre_push(line)
-    assert result.returncode == 0, result.stderr
-
-
-def test_pre_push_skips_branch_deletions():
-    # local oid all zeros = deletion
-    line = f"refs/heads/whatever {_ZERO_OID} refs/heads/whatever {_NONZERO_OID}\n"
-    result = _run_pre_push(line)
-    assert result.returncode == 0, result.stderr
-
-
-def test_pre_push_fails_if_any_ref_is_invalid():
-    # Mixed batch: one valid, one invalid — entire push should fail.
-    stdin = _ref_line("litellm_ok") + _ref_line("random-bad")
-    result = _run_pre_push(stdin)
-    assert result.returncode == 1
-    assert "random-bad" in result.stderr
-    assert "litellm_ok" not in result.stderr
-
-
-def test_pre_push_no_refs_passes():
-    # Empty stdin (no refs being pushed) should pass.
-    result = _run_pre_push("")
     assert result.returncode == 0, result.stderr

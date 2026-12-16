@@ -1,4 +1,4 @@
-"""Tests for the fork installer ``scripts/install.sh`` and ``scripts/create_litellm_branch.sh``.
+"""Tests for the fork installer ``scripts/install.sh``.
 
 The installer installs 519lab/unlitelm releases, so these tests pin the parts that decide what gets installed:
 which tag ``latest`` means, how the checkout reaches the requested ref (by fork URL, never by a possibly stale
@@ -22,7 +22,6 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _INSTALL = _REPO_ROOT / "scripts" / "install.sh"
 _INSTALL_CLI = _REPO_ROOT / "scripts" / "install-cli.sh"
-_CREATE_BRANCH = _REPO_ROOT / "scripts" / "create_litellm_branch.sh"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None or shutil.which("git") is None,
@@ -294,33 +293,6 @@ def test_uv_is_installed_only_when_its_checksum_matches(home: Path, tmp_path: Pa
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip().splitlines()[-1] == str(installed)
         assert installed.is_file()
-
-
-@pytest.mark.parametrize(
-    ("source", "new_name", "expected"),
-    [
-        ("Feature/Foo.Bar", None, "litellm_foo_bar"),
-        ("work", "My Fix/Thing", "litellm_my_fix_thing"),
-        ("work", "litellm_Already-Named", "litellm_already-named"),
-    ],
-)
-def test_create_branch_names_match_the_pre_push_rule(
-    fork: tuple[Path, Path, dict[str, str]], source: str, new_name: str | None, expected: str
-) -> None:
-    work, _, env = fork
-    _commit(env, work, "base")
-    _git(env, work, "branch", source)
-
-    result = subprocess.run(
-        ["bash", str(_CREATE_BRANCH), source, *([new_name] if new_name else [])],
-        cwd=work,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert _git(env, work, "branch", "--show-current") == expected
 
 
 def test_rollback_from_a_detached_checkout_moves_to_the_older_release(
