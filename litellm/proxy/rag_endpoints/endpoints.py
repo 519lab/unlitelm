@@ -24,6 +24,7 @@ from litellm.proxy.common_utils.http_parsing_utils import (
     _read_request_body,
     _safe_get_request_headers,
     get_form_data,
+    normalize_media_type,
 )
 from litellm.proxy.common_utils.json_utils import PydanticJSONResponse, json_loads
 from litellm.proxy.vector_store_endpoints.utils import (
@@ -302,7 +303,7 @@ async def parse_rag_ingest_request(
     file_id = None
     ingest_options: Dict[str, Any] = {}
 
-    if "multipart/form-data" in content_type:
+    if normalize_media_type(content_type) == "multipart/form-data":
         # Form upload
         form_data = await get_form_data(request)
 
