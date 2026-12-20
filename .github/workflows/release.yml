@@ -16,6 +16,6 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: ggrace519/.github/.github/workflows/release.yml@0bf14c3984eb2782210a291928097d40a1320682 # v2.2.0
+    uses: ggrace519/.github/.github/workflows/release.yml@beb8ee0d5658d65f3e1d6f052b7fc4c45ac47164 # v2.4.1
     with:
       dry-run: ${{ github.event_name == 'pull_request' }}
