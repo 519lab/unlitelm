@@ -9,13 +9,14 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
-## [3.1.6] - 2026-12-19
+## [3.1.6] - 2026-12-20
 
 ### Fixed
 - Pass-through, LLM provider pass-through and RAG ingest routes now match the `Content-Type` media type case-insensitively, as auth already did, so a header such as `Application/JSON` or `Multipart/Form-Data` no longer sends the body down a different parsing branch than the one auth checked. Hardening related to upstream advisory GHSA-6g5v-v6mm-qqfv, which this fork was not affected by
 
 ### Dependencies
 - Bump asgiref,diskcache,filelock,google-auth,google-resumable-media,platformdirs,pyparsing,python-socketio,resend,tqdm,urllib3 (lockfile-only) (c97806f)
+- Bump the wolfi base image for the glibc fixes (803bcc8)
 
 ## [3.1.5] - 2026-12-16
 
