@@ -116,7 +116,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: ggrace519/.github/.github/workflows/version.yml@0bf14c3984eb2782210a291928097d40a1320682 # v2.2.0
+    uses: ggrace519/.github/.github/workflows/version.yml@beb8ee0d5658d65f3e1d6f052b7fc4c45ac47164 # v2.4.1
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       ref: ${{ needs.gate.outputs.sha }}
@@ -131,7 +131,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: ggrace519/.github/.github/workflows/promote.yml@0bf14c3984eb2782210a291928097d40a1320682 # v2.2.0
+    uses: ggrace519/.github/.github/workflows/promote.yml@beb8ee0d5658d65f3e1d6f052b7fc4c45ac47164 # v2.4.1
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       ref: ${{ needs.version.outputs.sha }}
