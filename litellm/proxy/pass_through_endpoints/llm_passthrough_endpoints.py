@@ -34,6 +34,8 @@ from litellm.proxy.common_utils.http_parsing_utils import (
     _safe_set_request_parsed_body,
     get_form_data,
     get_request_body,
+    is_json_content_type,
+    normalize_media_type,
 )
 from litellm.proxy.pass_through_endpoints.common_utils import get_litellm_virtual_key
 from litellm.proxy.pass_through_endpoints.pass_through_endpoints import (
@@ -151,7 +153,7 @@ async def llm_passthrough_factory_proxy_route(
     is_streaming_request = False
     # anthropic is streaming when 'stream' = True is in the body
     if request.method == "POST":
-        if "multipart/form-data" not in request.headers.get("content-type", ""):
+        if normalize_media_type(request.headers.get("content-type", "")) != "multipart/form-data":
             _request_body = await request.json()
         else:
             _request_body = await get_form_data(request)
@@ -329,7 +331,7 @@ async def vllm_proxy_route(
                 content=None,
                 data=None,
                 files=None,
-                json=(request_body if request.headers.get("content-type") == "application/json" else None),
+                json=(request_body if is_json_content_type(request.headers.get("content-type", "")) else None),
                 params=None,
                 headers=None,
                 cookies=None,
@@ -546,8 +548,7 @@ async def milvus_proxy_route(
 
 async def is_streaming_request_fn(request: Request) -> bool:
     if request.method == "POST":
-        content_type = request.headers.get("content-type", None)
-        if content_type and "multipart/form-data" in content_type:
+        if normalize_media_type(request.headers.get("content-type", "")) == "multipart/form-data":
             _request_body = await get_form_data(request)
         else:
             _request_body = await _read_request_body(request)
@@ -1282,7 +1283,7 @@ async def azure_proxy_route(
                     content=None,
                     data=None,
                     files=None,
-                    json=(request_body if request.headers.get("content-type") == "application/json" else None),
+                    json=(request_body if is_json_content_type(request.headers.get("content-type", "")) else None),
                     params=None,
                     headers=None,
                     cookies=None,
@@ -2338,7 +2339,7 @@ async def watsonx_proxy_route(
     # Check for streaming
     is_streaming_request = False
     if request.method == "POST":
-        if "multipart/form-data" not in request.headers.get("content-type", ""):
+        if normalize_media_type(request.headers.get("content-type", "")) != "multipart/form-data":
             _request_body = await request.json()
         else:
             _request_body = await get_form_data(request)

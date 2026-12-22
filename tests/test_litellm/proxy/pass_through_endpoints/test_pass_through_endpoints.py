@@ -27,6 +27,7 @@ from litellm.proxy.pass_through_endpoints.pass_through_endpoints import (
     _registered_pass_through_routes,
     create_pass_through_route,
     initialize_pass_through_endpoints,
+    _parse_request_data_by_content_type,
     pass_through_request,
     resolve_pass_through_request_timeout,
     resolve_llm_passthrough_timeout,
@@ -54,6 +55,33 @@ def test_is_multipart():
     # Test with no content type
     request.headers = Headers({})
     assert HttpPassThroughEndpointHelpers.is_multipart(request) is False
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["application/json", "Application/JSON", "APPLICATION/JSON; charset=utf-8"],
+)
+@pytest.mark.asyncio
+async def test_parse_request_data_by_content_type_ignores_media_type_case(content_type: str):
+    """Media types are case-insensitive; a mixed-case header must not drop the body auth already parsed."""
+    body = json.dumps({"custom_body": {"model": "m"}, "stream": True}).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/", "headers": [(b"content-type", content_type.encode())]},
+        receive,
+    )
+    _, custom_body, _, stream = await _parse_request_data_by_content_type(request)
+    assert custom_body == {"model": "m"}
+    assert stream is True
+
+
+def test_is_multipart_ignores_media_type_case():
+    request = MagicMock(spec=Request)
+    request.headers = Headers({"content-type": "Multipart/Form-Data; boundary=123"})
+    assert HttpPassThroughEndpointHelpers.is_multipart(request) is True
 
 
 # Test _build_request_files_from_upload_file

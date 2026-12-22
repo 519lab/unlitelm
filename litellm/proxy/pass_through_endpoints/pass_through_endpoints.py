@@ -61,6 +61,7 @@ from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessin
 from litellm.proxy.common_utils.http_parsing_utils import (
     _read_request_body,
     _safe_get_request_headers,
+    normalize_media_type,
 )
 from litellm.proxy.litellm_pre_call_utils import LiteLLMProxyRequestSetup
 from litellm.proxy.utils import normalize_route_for_root_path
@@ -430,7 +431,7 @@ class HttpPassThroughEndpointHelpers(BasePassthroughUtils):
     @staticmethod
     def is_multipart(request: Request) -> bool:
         """Check if the request is a multipart/form-data request"""
-        return "multipart/form-data" in request.headers.get("content-type", "")
+        return normalize_media_type(request.headers.get("content-type", "")) == "multipart/form-data"
 
     @staticmethod
     async def _build_request_files_from_upload_file(
@@ -1564,14 +1565,14 @@ async def _parse_request_data_by_content_type(
     Returns:
         Tuple of (query_params_data, custom_body_data, file_data, stream)
     """
-    content_type = request.headers.get("content-type", "")
+    content_type = normalize_media_type(request.headers.get("content-type", ""))
 
     query_params_data = None
     custom_body_data = None
     file_data = None
     stream = None
 
-    if "application/json" in content_type:
+    if content_type == "application/json":
         # ✅ Handle JSON
         try:
             body = await request.json()
@@ -1581,7 +1582,7 @@ async def _parse_request_data_by_content_type(
         except json.JSONDecodeError:
             # Handle requests with no body (e.g., DELETE requests)
             pass
-    elif "multipart/form-data" in content_type:
+    elif content_type == "multipart/form-data":
         # ✅ Try to parse as JSON first (handles misconfigured clients sending JSON with multipart content-type)
         # If that fails, skip parsing - pass_through_request will handle actual multipart
         try:
@@ -1599,7 +1600,7 @@ async def _parse_request_data_by_content_type(
             # make_multipart_http_request will handle it
             pass
 
-    elif "application/x-www-form-urlencoded" in content_type:
+    elif content_type == "application/x-www-form-urlencoded":
         # ✅ Handle URL-encoded form data
         form = await request.form()
         query_params_data = form.get("query_params")
