@@ -9,6 +9,10 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- `/organization/member_add` accepts `user_email`; it always answered 500. A new address creates the user. Only a proxy admin can add an existing user this way, so an organization admin gets 403 and should send `user_id`. An address shared by several users answers 400 (#248)
+- `/v1/tool/policy` can block or allow a tool for one team. It answered 500 for every request with a `team_id` (#248)
+
 ## [3.1.7] - 2026-12-22
 
 ### Fixed

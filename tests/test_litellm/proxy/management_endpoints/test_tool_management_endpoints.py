@@ -11,11 +11,12 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from prisma.actions import LiteLLM_TeamTableActions
 
 sys.path.insert(0, os.path.abspath("../../.."))
 
@@ -317,3 +318,22 @@ class TestToolManagementEndpoints:
             resp = client.get("/v1/tool/spend")
         assert resp.status_code == 403
         prisma.db.litellm_dailytoolspend.group_by.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("updated_count", [1, 0], ids=["creates the permission", "another request created it first"])
+async def test_team_tool_override_uses_only_arguments_the_prisma_client_accepts(updated_count: int):
+    from litellm.proxy.management_endpoints.tool_management_endpoints import _resolve_team_id_to_object_permission_id
+
+    teams = create_autospec(LiteLLM_TeamTableActions, instance=True)
+    teams.find_unique.side_effect = [MagicMock(object_permission_id=None), MagicMock(object_permission_id="op-theirs")]
+    teams.update_many.return_value = updated_count
+    prisma = MagicMock()
+    prisma.db.litellm_teamtable = teams
+    prisma.db.litellm_objectpermissiontable.create = AsyncMock()
+    prisma.db.litellm_objectpermissiontable.delete = AsyncMock()
+
+    permission_id = await _resolve_team_id_to_object_permission_id(prisma, "team-1")
+
+    created = prisma.db.litellm_objectpermissiontable.create.call_args.kwargs["data"]["object_permission_id"]
+    assert permission_id == (created if updated_count else "op-theirs")
