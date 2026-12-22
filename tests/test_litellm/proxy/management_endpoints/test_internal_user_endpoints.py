@@ -12,6 +12,7 @@ sys.path.insert(
 )  # Adds the parent directory to the system path
 
 from litellm.proxy._types import (
+    LiteLLM_UserTable,
     LiteLLM_UserTableFiltered,
     LitellmUserRoles,
     NewUserRequest,
@@ -3677,3 +3678,75 @@ def test_user_update_request_password_hidden_from_repr():
 
     assert "plaintext-secret" not in repr(request)
     assert "plaintext-secret" not in str(request)
+
+
+def _prisma_for_org_admin_delete(mocker, target_role):
+    target = LiteLLM_UserTable(user_id="target", user_email="target@example.com", user_role=target_role)
+    memberships = {
+        "org-admin": mocker.MagicMock(user_id="org-admin", organization_id="org-A"),
+        "target": mocker.MagicMock(user_id="target", organization_id="org-A"),
+    }
+
+    async def find_memberships(where):
+        user_id = where["user_id"]
+        return [memberships["target" if isinstance(user_id, dict) else user_id]]
+
+    prisma = mocker.MagicMock()
+    prisma.db.litellm_usertable.find_unique = mocker.AsyncMock(return_value=target)
+    prisma.db.litellm_usertable.delete_many = mocker.AsyncMock(return_value=1)
+    prisma.db.litellm_teamtable.find_many = mocker.AsyncMock(return_value=[])
+    prisma.db.litellm_organizationmembership.find_many = mocker.AsyncMock(side_effect=find_memberships)
+    for table in (
+        prisma.db.litellm_verificationtoken,
+        prisma.db.litellm_invitationlink,
+        prisma.db.litellm_organizationmembership,
+        prisma.db.litellm_teammembership,
+    ):
+        table.delete_many = mocker.AsyncMock(return_value=0)
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma)
+    return prisma
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_role", ["proxy_admin", "proxy_admin_viewer"])
+async def test_delete_user_rejects_org_admin_deleting_global_admin(mocker, target_role):
+    from fastapi import HTTPException
+
+    from litellm.proxy._types import DeleteUserRequest
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    prisma = _prisma_for_org_admin_delete(mocker, target_role)
+
+    with pytest.raises(HTTPException) as exc:
+        await delete_user(
+            data=DeleteUserRequest(user_ids=["target"]),
+            user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=LitellmUserRoles.INTERNAL_USER),
+        )
+
+    assert exc.value.status_code == 403
+    assert "global admin" in exc.value.detail["error"]
+    prisma.db.litellm_verificationtoken.delete_many.assert_not_called()
+    prisma.db.litellm_usertable.delete_many.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller_role, target_role",
+    [
+        (LitellmUserRoles.INTERNAL_USER, "internal_user"),
+        (LitellmUserRoles.INTERNAL_USER, None),
+        (LitellmUserRoles.PROXY_ADMIN, "proxy_admin"),
+    ],
+)
+async def test_delete_user_still_allows_permitted_deletions(mocker, caller_role, target_role):
+    from litellm.proxy._types import DeleteUserRequest
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    prisma = _prisma_for_org_admin_delete(mocker, target_role)
+
+    await delete_user(
+        data=DeleteUserRequest(user_ids=["target"]),
+        user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=caller_role),
+    )
+
+    prisma.db.litellm_usertable.delete_many.assert_called_once_with(where={"user_id": {"in": ["target"]}})

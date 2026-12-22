@@ -37,6 +37,7 @@ from litellm.proxy.management_endpoints.common_utils import (
     _is_user_team_admin,
     _user_has_admin_view,
     require_caller_user_id_for_non_admin,
+    require_removable_by_org_admin,
     validate_finite_spend,
 )
 from litellm.proxy.management_endpoints.key_management_endpoints import (
@@ -2161,6 +2162,7 @@ async def delete_user(
                         )
                     },
                 )
+            require_removable_by_org_admin(user_id=user_id, target_role=user_row.user_role)
 
         # Enterprise Feature - Audit Logging. Enable with litellm.store_audit_logs = True
         # we do this after the first for loop, since first for loop is for validation. we only want this inserted after validation passes

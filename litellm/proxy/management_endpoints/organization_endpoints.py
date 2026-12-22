@@ -31,6 +31,7 @@ from litellm.proxy.management_endpoints.common_daily_activity import get_daily_a
 from litellm.proxy.management_endpoints.common_utils import (
     _set_object_metadata_field,
     _user_has_admin_view,
+    require_removable_by_org_admin,
 )
 from litellm.proxy.management_helpers.object_permission_utils import (
     handle_update_object_permission_common,
@@ -1139,6 +1140,11 @@ async def organization_member_delete(
         if data.user_email is not None and data.user_id is None:
             existing_user_email_row = await find_member_if_email(data.user_email, prisma_client)
             data.user_id = existing_user_email_row.user_id
+
+        if data.user_id is not None and user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+            target_user = await UserRepository(prisma_client).table.find_unique(where={"user_id": data.user_id})
+            if target_user is not None:
+                require_removable_by_org_admin(user_id=data.user_id, target_role=target_user.user_role)
 
         member_to_delete = await OrganizationMembershipRepository(prisma_client).table.delete(
             where={
