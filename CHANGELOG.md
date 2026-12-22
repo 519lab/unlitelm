@@ -17,6 +17,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 ### Dependencies
 - Bump asgiref,diskcache,filelock,google-auth,google-resumable-media,platformdirs,pyparsing,python-socketio,resend,tqdm,urllib3 (lockfile-only) (c97806f)
 - Bump the wolfi base image for the glibc fixes (803bcc8)
+- Bump click,ddtrace,markdown-it-py,mlflow,mlflow-skinny,mlflow-tracing,python-multipart,types-cffi (lockfile-only) (7dc7aed)
 
 ## [3.1.5] - 2026-12-16
 
