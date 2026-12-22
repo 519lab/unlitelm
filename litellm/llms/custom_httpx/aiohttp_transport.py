@@ -31,7 +31,7 @@ AIOHTTP_EXC_MAP: Dict = {
     aiohttp.ServerFingerprintMismatch: httpx.ProtocolError,
     # Network related exceptions
     aiohttp.ClientConnectorError: httpx.ConnectError,
-    aiohttp.ClientOSError: httpx.ConnectError,
+    aiohttp.ClientOSError: httpx.ReadError,
     aiohttp.ClientPayloadError: httpx.ReadError,
     # Connection disconnection exceptions
     aiohttp.ServerDisconnectedError: httpx.ReadError,
