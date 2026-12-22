@@ -19050,7 +19050,7 @@ export interface paths {
          *
          *     Access control:
          *     - Proxy admins can query any user
-         *     - Team admins can query users within their teams
+         *     - Team admins can query users within their teams; the response lists only the teams they share
          *     - Internal users can only query themselves (omit user_id or pass own)
          *     - Returns 404 for non-existent users or unauthorized access
          *

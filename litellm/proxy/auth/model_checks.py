@@ -1,18 +1,22 @@
 # What is this?
 ## Common checks for /v1/models and `/model/info`
 import copy
-from typing import Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm.litellm_core_utils.credential_accessor import CredentialAccessor
-from litellm.proxy._types import SpecialModelNames, UserAPIKeyAuth
+from litellm.proxy._types import LiteLLM_UserTable, ProxyException, SpecialModelNames, UserAPIKeyAuth
 from litellm.repositories.object_permission_repository import ObjectPermissionRepository
+from litellm.repositories.user_repository import UserRepository
 from litellm.router import Router
 from litellm.router_utils.fallback_event_handlers import get_fallback_model_group
 from litellm.types.router import CredentialLiteLLMParams, LiteLLM_Params
 from litellm.types.utils import LlmProviders
 from litellm.utils import get_valid_models
+
+if TYPE_CHECKING:
+    from litellm.proxy.utils import PrismaClient
 
 _CREDENTIAL_LITELLM_PARAM_FIELDS = set(CredentialLiteLLMParams.model_fields)
 
@@ -134,6 +138,38 @@ def get_key_models(
 
     verbose_proxy_logger.debug("ALL KEY MODELS - {}".format(len(all_models)))
     return all_models
+
+
+async def filter_models_by_key_owner(
+    models: list[str],
+    user_api_key_dict: UserAPIKeyAuth,
+    prisma_client: "PrismaClient",
+    llm_router: Router | None,
+) -> list[str]:
+    """
+    Drop the models that the owner of a personal key may not call.
+
+    Applies the check inference requests go through, so an owner without a user
+    row is unrestricted. A failed lookup hides every model.
+    """
+    from litellm.proxy.auth.auth_checks import can_user_call_model
+
+    try:
+        owner_row = await UserRepository(prisma_client).table.find_unique(where={"user_id": user_api_key_dict.user_id})
+    except Exception:  # noqa: BLE001  # any database error must fail closed
+        verbose_proxy_logger.exception("Could not load the key owner while listing models")
+        return []
+    if owner_row is None:
+        return models
+    owner = LiteLLM_UserTable(**owner_row.model_dump())
+
+    async def owner_can_call(model: str) -> bool:
+        try:
+            return await can_user_call_model(model=model, llm_router=llm_router, user_object=owner)
+        except ProxyException:
+            return False
+
+    return [model for model in models if await owner_can_call(model)]
 
 
 def get_team_models(
