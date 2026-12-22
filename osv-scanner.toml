@@ -1,9 +1,4 @@
 [[IgnoredVulns]]
-id = "GHSA-w8v5-vhqr-4h9v"
-ignoreUntil = 2027-01-19
-reason = "diskcache has no fixed release published; remove this entry once one exists"
-
-[[IgnoredVulns]]
 id = "GHSA-3cv6-jpf6-8222"
 reason = "Reported against this package's own version; the fix is backported on the fork (#44), so the 1.94.3 bump it asks for does not apply"
 
@@ -14,3 +9,7 @@ reason = "Salt-key reuse privilege escalation; upstream's session-token AES-GCM 
 [[IgnoredVulns]]
 id = "GHSA-g5ff-637f-6q2m"
 reason = "vertex_ai_credentials arbitrary file read; the upstream fix (the alias added to the request-body blocklist, 1.95.0) is already on the fork via f4dc7555fb, so the version bump the advisory asks for does not apply"
+
+[[IgnoredVulns]]
+id = "GHSA-237m-2qxv-ww7c"
+reason = "Semantic cache tenant isolation bypass; the upstream fix (16db51e2cf, 1.101.0) is on the fork via d915c9ba64 (#141), which scopes the cache by litellm_metadata identity too, so the version bump the advisory asks for does not apply"
