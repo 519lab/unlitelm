@@ -773,6 +773,7 @@ async def pass_through_request(
     custom_llm_provider: Optional[str] = None,
     guardrails_config: Optional[dict] = None,
     timeout: Optional[float] = None,
+    follow_redirects: bool = True,
 ):
     """
     Pass through endpoint handler, makes the httpx request for pass-through endpoints and ensures logging hooks are called
@@ -911,7 +912,9 @@ async def pass_through_request(
         resolved_timeout = resolve_pass_through_request_timeout(timeout)
         async_client_obj = get_async_httpx_client(
             llm_provider=httpxSpecialProvider.PassThroughEndpoint,
-            params={"timeout": resolved_timeout},
+            params={"timeout": resolved_timeout}
+            if follow_redirects
+            else {"timeout": resolved_timeout, "follow_redirects": False},
         )
         async_client = async_client_obj.client
         passthrough_logging_payload = PassthroughStandardLoggingPayload(
@@ -1630,6 +1633,7 @@ def create_pass_through_route(
     guardrails: Optional[Dict[str, Any]] = None,
     config_file_path: Optional[str] = None,
     timeout: Optional[float] = None,
+    follow_redirects: bool = True,
 ):
     # check if target is an adapter.py or a url
     from litellm._uuid import uuid
@@ -1766,6 +1770,7 @@ def create_pass_through_route(
                     custom_llm_provider=custom_llm_provider,
                     guardrails_config=cast(Optional[dict], param_guardrails),
                     timeout=cast(Optional[float], param_timeout),
+                    follow_redirects=follow_redirects,
                 )
             finally:
                 if hasattr(request.state, LITELLM_PASS_THROUGH_CUSTOM_BODY_STATE_KEY):
