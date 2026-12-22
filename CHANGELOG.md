@@ -9,6 +9,10 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- When a connection to a provider fails, the retry now repeats the same request. `PUT`, `PATCH` and `DELETE` were sent again as `POST`, raw bodies and uploaded files were left out, and a retried stream broke off partway (#246)
+- A `POST` or `PATCH` is no longer sent a second time when the connection drops after the provider may have received it, which could run and bill a completion twice. The error now reaches the router, whose `num_retries` and fallbacks decide what happens next (#246)
+
 ## [3.1.7] - 2026-12-22
 
 ### Fixed
