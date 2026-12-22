@@ -9,7 +9,12 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [3.1.7] - 2026-12-22
+
 ### Fixed
+- Security: a request could take over the proxy through its spend tracking, without a valid key (upstream advisories GHSA-pr9m-xfj5-j534 and GHSA-w3rf-r5cc-8jcg). Values from the request body were written to the spend tables without a type check, and an object in a text column became part of the database query. Every row now has to fit its columns' declared types before it is written, in the daily spend, tool and guardrail usage tables as well as the spend logs, including rows an older version left in Redis. The advisory's workaround of disabling spend and error logs does not protect this fork from callers with a valid key, so upgrade (#233)
+- Security: `custom_code` guardrails receive plain copies of the request instead of live proxy objects, which their code could use to leave the sandbox. Tool calls are now always dicts (`call["function"]["name"]`, not `call.function.name`), metadata leaves out values that are not plain data such as `user_api_key_auth`, and edits to `request_data["metadata"]` no longer change the request. Edits to `inputs` still apply (#233)
+- A null tag in one request no longer discards the daily tag spend of every request written in the same batch (#233)
 - Security: `/model/new`, `/model/update` and `PATCH /model/{id}/update` returned a model's encrypted parameters to team admins. Anyone but a proxy admin now gets `REDACTED` for every value that is not a number or a flag (upstream advisory GHSA-64mg-x7c3-hgj7, #240)
 - Security: `/audit` and `/audit/{id}` let an organization admin read the audit log of every organization. They now require a proxy admin or proxy admin viewer, so they also answer 403 on a proxy with no master key (upstream advisory GHSA-grcm-25j3-jhgf, #238)
 - Security: an organization admin could delete a proxy admin's account or remove them from an organization. Both now answer 403 (upstream advisory GHSA-c66c-rh2j-r8qc, #238)
@@ -28,15 +33,9 @@ release a version is based on is the `version` in `pyproject.toml`.
 - Security: a config-file pass-through endpoint with `auth: "true"` in quotes, `"yes"` or `1` accepted requests without a key (upstream advisory GHSA-f67f-9557-458c). Those values now mean the same as `auth: true`: callers need a key, and that key or its team needs the path in `allowed_passthrough_routes`. An empty or unrecognized value, such as a typo, counts as `true`; only `false` or an equivalent opens an endpoint. When several entries share a path, each request follows the entry for its own method (#236)
 - Security: the Langfuse pass-through followed redirects to internal addresses when a key or team sets its own `langfuse_host` (upstream advisory GHSA-3j2q-w3f4-h3qp). Redirects from such a host are now returned to the caller instead of followed, so set `langfuse_host` to the final URL, including `https://` (#236)
 
-## [3.1.7] - 2026-12-22
-
-### Fixed
-- Security: a request could take over the proxy through its spend tracking, without a valid key (upstream advisories GHSA-pr9m-xfj5-j534 and GHSA-w3rf-r5cc-8jcg). Values from the request body were written to the spend tables without a type check, and an object in a text column became part of the database query. Every row now has to fit its columns' declared types before it is written, in the daily spend, tool and guardrail usage tables as well as the spend logs, including rows an older version left in Redis. The advisory's workaround of disabling spend and error logs does not protect this fork from callers with a valid key, so upgrade (#233)
-- Security: `custom_code` guardrails receive plain copies of the request instead of live proxy objects, which their code could use to leave the sandbox. Tool calls are now always dicts (`call["function"]["name"]`, not `call.function.name`), metadata leaves out values that are not plain data such as `user_api_key_auth`, and edits to `request_data["metadata"]` no longer change the request. Edits to `inputs` still apply (#233)
-- A null tag in one request no longer discards the daily tag spend of every request written in the same batch (#233)
-
 ### Dependencies
 - Bump filelock,platformdirs,python-multipart,regex,resend (lockfile-only) (d5ac0eb)
+- Bump pypdf to 7.4.2 and es-toolkit to 1.54.0 (caac8b6)
 
 ## [3.1.6] - 2026-12-22
 
