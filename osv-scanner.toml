@@ -13,3 +13,8 @@ reason = "vertex_ai_credentials arbitrary file read; the upstream fix (the alias
 [[IgnoredVulns]]
 id = "GHSA-237m-2qxv-ww7c"
 reason = "Semantic cache tenant isolation bypass; the upstream fix (16db51e2cf, 1.101.0) is on the fork via d915c9ba64 (#141), which scopes the cache by litellm_metadata identity too, so the version bump the advisory asks for does not apply"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-21
+reason = "Pillow crash in ImageMath integer divide and modulo; 13.0.0 is the latest release and has no fix, and nothing in this repository calls ImageMath. Remove this entry once a fixed release exists"

@@ -266,6 +266,9 @@ constraint-dependencies = [
 override-dependencies = [
     # a2a-sdk 1.x requires packaging>=24.0; another dependency's cap would hold it at 24.x.
     "packaging>=24.0",
+    # Sphinx releases for Python 3.11 cap docutils below 0.23, which leaves out the 0.23.1 security fixes.
+    # Sphinx is only here through numpydoc, whose docstring parser is all litellm uses.
+    "docutils>=0.23.1",
 ]
 default-groups = ["dev"]
 required-version = ">=0.10.9"
