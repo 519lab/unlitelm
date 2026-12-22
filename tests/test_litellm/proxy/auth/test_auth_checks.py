@@ -23,6 +23,7 @@ from litellm.proxy._types import (
     LiteLLM_BudgetTable,
     LiteLLM_EndUserTable,
     LiteLLM_ObjectPermissionTable,
+    LiteLLM_ProjectTableCachedObj,
     LiteLLM_TagTable,
     LiteLLM_TeamTable,
     LiteLLM_UserTable,
@@ -59,6 +60,7 @@ from litellm.proxy.auth.user_api_key_auth import check_api_key_for_custom_header
 from litellm.proxy.common_utils.encrypt_decrypt_utils import decrypt_bearer_token, encrypt_value_helper
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.utils import get_utc_datetime
+from litellm.vector_stores.vector_store_registry import VectorStoreRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -4753,3 +4755,87 @@ async def test_key_budget_alerts_read_spend_counter_not_stale_cached_spend(check
         await asyncio.sleep(0.05)
 
     assert proxy_logging_obj.alerts == [(alert_type, 9.0)]
+
+
+async def _common_checks_for_project_key(store_fields, project_object, project_permission):
+    from fastapi import Request
+
+    from litellm.proxy.auth.auth_checks import common_checks
+
+    prisma = MagicMock()
+    prisma.db.litellm_objectpermissiontable.find_unique = AsyncMock(return_value=project_permission)
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", prisma),
+        patch("litellm.vector_store_registry", VectorStoreRegistry(vector_stores=[])),
+    ):
+        return await common_checks(
+            request_body={
+                "messages": [{"role": "user", "content": "hi"}],
+                **store_fields,
+            },
+            team_object=None,
+            user_object=None,
+            end_user_object=None,
+            global_proxy_spend=None,
+            general_settings={},
+            route="/chat/completions",
+            llm_router=None,
+            proxy_logging_obj=MagicMock(),
+            valid_token=UserAPIKeyAuth(token="test-token", project_id="project-1"),
+            request=MagicMock(spec=Request),
+            skip_budget_checks=True,
+            project_object=project_object,
+        )
+
+
+def _project(object_permission_id="perm-1"):
+    return LiteLLM_ProjectTableCachedObj(project_id="project-1", object_permission_id=object_permission_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "store_fields, project_object, project_permission",
+    [
+        ({"vector_store_ids": ["store-allowed"]}, _project(), {"vector_stores": ["store-allowed"]}),
+        ({"retrieval_config": {"vector_store_id": "store-allowed"}}, _project(), {"vector_stores": ["store-allowed"]}),
+        ({"vector_store_ids": ["store-any"]}, _project(), {"vector_stores": []}),
+        ({"vector_store_ids": ["store-any"]}, _project(object_permission_id=None), None),
+        ({}, _project(), {"vector_stores": ["store-allowed"]}),
+        ({}, None, None),
+    ],
+)
+async def test_project_vector_store_allowlist_permits_allowed_requests(
+    store_fields, project_object, project_permission
+):
+    permission = project_permission and LiteLLM_ObjectPermissionTable(
+        object_permission_id="perm-1", **project_permission
+    )
+
+    assert await _common_checks_for_project_key(store_fields, project_object, permission) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "store_fields",
+    [{"vector_store_ids": ["store-denied"]}, {"retrieval_config": {"vector_store_id": "store-denied"}}],
+    ids=["vector-store-ids", "rag-query"],
+)
+@pytest.mark.parametrize(
+    "project_object, project_permission",
+    [
+        (_project(), {"vector_stores": ["store-allowed"]}),
+        (_project(), None),
+        (None, None),
+    ],
+    ids=["outside-allowlist", "permission-row-missing", "project-not-loaded"],
+)
+async def test_project_vector_store_allowlist_rejects_other_stores(store_fields, project_object, project_permission):
+    permission = project_permission and LiteLLM_ObjectPermissionTable(
+        object_permission_id="perm-1", **project_permission
+    )
+
+    with pytest.raises(ProxyException) as exc_info:
+        await _common_checks_for_project_key(store_fields, project_object, permission)
+
+    assert exc_info.value.type == ProxyErrorTypes.project_vector_store_access_denied
+    assert exc_info.value.code == "401"

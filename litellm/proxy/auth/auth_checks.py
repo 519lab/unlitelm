@@ -753,6 +753,7 @@ async def common_checks(
             request_body=request_body,
             team_object=team_object,
             valid_token=valid_token,
+            project_object=project_object,
         )
 
     # 12. [OPTIONAL] Tool allowlist - key/team allowed_tools (no DB in hot path)
@@ -4458,15 +4459,54 @@ def _is_wildcard_pattern(allowed_model_pattern: str) -> bool:
     return "*" in allowed_model_pattern
 
 
+def _project_checked_vector_store_ids(request_body: dict, vector_store_ids_to_run: list[str]) -> list[str]:
+    """Add the store a RAG query names in its retrieval config to the ones named elsewhere in the request."""
+    retrieval_config = request_body.get("retrieval_config")
+    rag_store_id = retrieval_config.get("vector_store_id") if isinstance(retrieval_config, dict) else None
+    return [*vector_store_ids_to_run, rag_store_id] if isinstance(rag_store_id, str) else vector_store_ids_to_run
+
+
+async def _check_project_vector_store_access(
+    project_id: str,
+    project_object: LiteLLM_ProjectTableCachedObj | None,
+    vector_store_ids_to_run: list[str],
+    prisma_client: PrismaClient,
+) -> None:
+    """Apply the project's vector store list, denying access when it cannot be loaded."""
+    if project_object is not None and project_object.object_permission_id is None:
+        return
+
+    project_object_permission = (
+        await ObjectPermissionRepository(prisma_client).table.find_unique(
+            where={"object_permission_id": project_object.object_permission_id},
+        )
+        if project_object is not None
+        else None
+    )
+    if project_object_permission is None:
+        raise ProxyException(
+            message=f"Vector store permissions of project={project_id} could not be loaded.",
+            type=ProxyErrorTypes.project_vector_store_access_denied,
+            param="vector_store",
+            code=status.HTTP_401_UNAUTHORIZED,
+        )
+    _can_object_call_vector_stores(
+        object_type="project",
+        vector_store_ids_to_run=vector_store_ids_to_run,
+        object_permissions=project_object_permission,
+    )
+
+
 async def vector_store_access_check(
     request_body: dict,
     team_object: Optional[LiteLLM_TeamTable],
     valid_token: Optional[UserAPIKeyAuth],
+    project_object: LiteLLM_ProjectTableCachedObj | None = None,
 ):
     """
-    Checks if the object (key, team, org) has access to the vector store.
+    Checks if the object (key, team, project) has access to the vector store.
 
-    Raises ProxyException if the object (key, team, org) cannot access the specific vector store.
+    Raises ProxyException if the object (key, team, project) cannot access the specific vector store.
     """
     from litellm.proxy.proxy_server import prisma_client
 
@@ -4489,7 +4529,7 @@ async def vector_store_access_check(
         return True
 
     #########################################################
-    # Check if the object (key, team, org) has access to the vector store
+    # Check if the object (key, team, project) has access to the vector store
     #########################################################
     # Check if the key can access the vector store
     if valid_token is not None and valid_token.object_permission_id is not None:
@@ -4514,11 +4554,22 @@ async def vector_store_access_check(
                 vector_store_ids_to_run=vector_store_ids_to_run,
                 object_permissions=team_object_permission,
             )
+
+    # Check if the project can access the vector store
+    if valid_token is not None and valid_token.project_id is not None:
+        project_vector_store_ids = _project_checked_vector_store_ids(request_body, vector_store_ids_to_run)
+        if project_vector_store_ids:
+            await _check_project_vector_store_access(
+                project_id=valid_token.project_id,
+                project_object=project_object,
+                vector_store_ids_to_run=project_vector_store_ids,
+                prisma_client=prisma_client,
+            )
     return True
 
 
 def _can_object_call_vector_stores(
-    object_type: Literal["key", "team", "org"],
+    object_type: Literal["key", "team", "org", "project"],
     vector_store_ids_to_run: List[str],
     object_permissions: Optional[LiteLLM_ObjectPermissionTable],
 ):
