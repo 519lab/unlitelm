@@ -1113,31 +1113,25 @@ async def _user_api_key_auth_builder(
                     request=request, api_key=api_key, user_custom_auth=user_custom_auth
                 )
             if response is not None and isinstance(response, UserAPIKeyAuth):
-                validated = UserAPIKeyAuth.model_validate(response)
-                if getattr(litellm, "enable_post_custom_auth_checks", False):
-                    validated = await _run_post_custom_auth_checks(
-                        valid_token=validated,
-                        request=request,
-                        request_data=request_data,
-                        route=route,
-                        parent_otel_span=parent_otel_span,
-                    )
-                return validated
-            elif response is not None and isinstance(response, str):
-                api_key = response
-                custom_auth_api_key = True
-        elif user_custom_auth is not None:
-            response = await user_custom_auth(request=request, api_key=api_key)  # type: ignore
-            validated = UserAPIKeyAuth.model_validate(response)
-            if getattr(litellm, "enable_post_custom_auth_checks", False):
-                validated = await _run_post_custom_auth_checks(
-                    valid_token=validated,
+                return await _apply_custom_auth_checks(
+                    valid_token=UserAPIKeyAuth.model_validate(response),
                     request=request,
                     request_data=request_data,
                     route=route,
                     parent_otel_span=parent_otel_span,
                 )
-            return validated
+            elif response is not None and isinstance(response, str):
+                api_key = response
+                custom_auth_api_key = True
+        elif user_custom_auth is not None:
+            response = await user_custom_auth(request=request, api_key=api_key)  # type: ignore
+            return await _apply_custom_auth_checks(
+                valid_token=UserAPIKeyAuth.model_validate(response),
+                request=request,
+                request_data=request_data,
+                route=route,
+                parent_otel_span=parent_otel_span,
+            )
 
         ### LITELLM-DEFINED AUTH FUNCTION ###
         #### IF JWT ####
@@ -2829,6 +2823,42 @@ def _fallback_target_model_name(target: object) -> str | None:
         if isinstance(model, str):
             return model
     return None
+
+
+async def _apply_custom_auth_checks(
+    valid_token: UserAPIKeyAuth,
+    request: Request,
+    request_data: dict,
+    route: str,
+    parent_otel_span: Span | None,
+) -> UserAPIKeyAuth:
+    """
+    Checks for a token returned by custom auth, which skips the standard key checks.
+
+    common_checks does not cover the key's own model list, so with
+    ``custom_auth_run_common_checks`` it is enforced here even when the
+    optional post-custom-auth checks are off.
+    """
+    from litellm.proxy.proxy_server import general_settings, llm_model_list, llm_router
+
+    if getattr(litellm, "enable_post_custom_auth_checks", False):
+        return await _run_post_custom_auth_checks(
+            valid_token=valid_token,
+            request=request,
+            request_data=request_data,
+            route=route,
+            parent_otel_span=parent_otel_span,
+        )
+    if general_settings.get("custom_auth_run_common_checks", False):
+        await _enforce_key_and_fallback_model_access(
+            valid_token=valid_token,
+            request_data=request_data,
+            route=route,
+            request=request,
+            llm_model_list=llm_model_list,
+            llm_router=llm_router,
+        )
+    return valid_token
 
 
 async def _run_post_custom_auth_checks(

@@ -4757,3 +4757,78 @@ async def test_temp_budget_increase_applied_for_cached_key():
 
     cached_after = await user_api_key_cache.async_get_cache(key=hashed_token)
     assert cached_after.max_budget == 2.0
+
+
+async def _custom_auth_request(monkeypatch, *, branch, general_settings, request_data, models):
+    """Send one chat request through a custom auth path that returns a key limited to ``models``."""
+    from fastapi import Request
+    from starlette.datastructures import URL
+
+    auth_function = AsyncMock(
+        return_value=UserAPIKeyAuth(api_key="sk-custom", user_id="custom-user", models=models)
+    )
+    attrs = {
+        **_proxy_server_attrs_for_custom_auth(user_custom_auth=auth_function if branch == "user" else None),
+        "general_settings": general_settings,
+    }
+    for attr, value in attrs.items():
+        monkeypatch.setattr(litellm.proxy.proxy_server, attr, value)
+    monkeypatch.setattr(litellm, "enable_post_custom_auth_checks", False, raising=False)
+    monkeypatch.setattr(
+        "litellm.proxy.auth.user_api_key_auth.enterprise_custom_auth",
+        auth_function if branch == "enterprise" else None,
+    )
+    request = Request(scope={"type": "http", "headers": []})
+    request._url = URL(url="/chat/completions")
+    return await _user_api_key_auth_builder(
+        request=request,
+        api_key="Bearer sk-custom",
+        azure_api_key_header="",
+        anthropic_api_key_header=None,
+        google_ai_studio_api_key_header=None,
+        azure_apim_header=None,
+        request_data=request_data,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["user", "enterprise"])
+@pytest.mark.parametrize(
+    "request_data",
+    [
+        {"model": "gpt-4o"},
+        {"model": "gpt-4o-mini", "fallbacks": ["gpt-4o"]},
+    ],
+)
+async def test_custom_auth_common_checks_reject_a_model_outside_the_key_list(monkeypatch, branch, request_data):
+    with pytest.raises(ProxyException) as exc:
+        await _custom_auth_request(
+            monkeypatch,
+            branch=branch,
+            general_settings={"custom_auth_run_common_checks": True},
+            request_data=request_data,
+            models=["gpt-4o-mini"],
+        )
+    assert exc.value.type == ProxyErrorTypes.key_model_access_denied
+    assert str(exc.value.code) == "403"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", ["user", "enterprise"])
+@pytest.mark.parametrize(
+    "general_settings, models",
+    [
+        ({"custom_auth_run_common_checks": True}, ["gpt-4o"]),
+        ({"custom_auth_run_common_checks": True}, []),
+        ({}, ["gpt-4o-mini"]),
+    ],
+)
+async def test_custom_auth_still_allows_permitted_models(monkeypatch, branch, general_settings, models):
+    result = await _custom_auth_request(
+        monkeypatch,
+        branch=branch,
+        general_settings=general_settings,
+        request_data={"model": "gpt-4o"},
+        models=models,
+    )
+    assert result.user_id == "custom-user"
