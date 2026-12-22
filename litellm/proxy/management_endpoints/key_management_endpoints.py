@@ -594,6 +594,27 @@ def _check_permissions_caller_permission(
     )
 
 
+def _key_config_model_list(config: object) -> object:
+    return (config.get("model_list") if isinstance(config, dict) else None) or None
+
+
+def _check_key_config_caller_permission(
+    requested_config: object,
+    existing_config: object,
+    user_api_key_dict: UserAPIKeyAuth,
+) -> None:
+    """Require PROXY_ADMIN to set `config.model_list` on a key; resending the stored list is allowed."""
+    requested_model_list = _key_config_model_list(requested_config)
+    if requested_model_list is None or requested_model_list == _key_config_model_list(existing_config):
+        return
+    if user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN.value:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={"error": "Only proxy admins can set `config.model_list` on a key."},
+    )
+
+
 def _check_budget_limits_delegation_ceiling(
     budget_limits: Optional[List[BudgetLimitEntry]],
     delegation_ceiling: Optional[float],
@@ -760,6 +781,7 @@ async def _common_key_generation_helper(
         llm_router=llm_router,
         premium_user=premium_user,
     )
+    _check_key_config_caller_permission(data.config, None, user_api_key_dict)
 
     if data.throttle_on_budget_exceeded is True and user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN.value:
         raise HTTPException(
@@ -2276,6 +2298,7 @@ async def _validate_update_key_data(
         data=data,
         user_api_key_dict=user_api_key_dict,
     )
+    _check_key_config_caller_permission(data.config, existing_key_row.config, user_api_key_dict)
 
     _validate_caller_can_change_key_ownership(
         data=data,
@@ -4468,6 +4491,9 @@ async def _execute_virtual_key_regeneration(
         existing_key_row=key_in_db,
         user_api_key_dict=user_api_key_dict,
     )
+
+    if data is not None:
+        _check_key_config_caller_permission(data.config, key_in_db.config, user_api_key_dict)
 
     # Apply the same membership rule used on /key/update: when the caller
     # asks to point the regenerated key at a different organization_id,

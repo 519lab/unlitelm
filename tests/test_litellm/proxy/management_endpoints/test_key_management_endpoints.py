@@ -15335,3 +15335,87 @@ def test_common_key_access_checks_rejects_another_users_id_at_every_optimize_lev
     assert check(member, "member") is True
     admin = UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.PROXY_ADMIN)
     assert check(admin, "someone-else") is True
+
+
+_KEY_CONFIG = {"model_list": [{"model_name": "gpt-4o", "litellm_params": {"model": "openai/gpt-4o"}}]}
+
+
+async def _submit_key_change(route, *, caller, fields, stored):
+    """Run a key change through the real endpoint helper for ``route`` and return the values it would write."""
+    from litellm.proxy._types import RegenerateKeyRequest
+    from litellm.proxy.management_endpoints import key_management_endpoints as module
+
+    row = LiteLLM_VerificationToken(
+        token="hashed-alice", user_id="alice", created_by="alice", models=["gpt-4o-mini"], **stored
+    )
+    prisma = _make_regenerate_mock_prisma()
+    if route == "generate":
+        with patch.object(
+            module,
+            "generate_key_helper_fn",
+            AsyncMock(return_value={"key": "sk-test", "expires": None, "user_id": "alice"}),
+        ) as helper:
+            await _common_key_generation_helper(
+                data=GenerateKeyRequest(user_id="alice", **fields),
+                user_api_key_dict=caller,
+                litellm_changed_by=None,
+                team_table=None,
+            )
+        return helper.await_args.kwargs
+    if route == "update":
+        data = UpdateKeyRequest(key="sk-alice", **fields)
+        await _validate_update_key_data(
+            data=data,
+            existing_key_row=row,
+            user_api_key_dict=caller,
+            llm_router=None,
+            premium_user=True,
+            prisma_client=prisma,
+            user_api_key_cache=MagicMock(),
+        )
+        return await prepare_key_update_data(data=data, existing_key_row=row)
+    with (
+        patch.object(module, "get_new_token", AsyncMock(return_value="sk-newtoken1234ab12")),
+        patch.object(module, "_insert_deprecated_key", AsyncMock()),
+        patch.object(module, "_delete_cache_key_object", AsyncMock()),
+    ):
+        await module._execute_virtual_key_regeneration(
+            prisma_client=prisma,
+            key_in_db=row,
+            hashed_api_key="hashed-alice",
+            key="hashed-alice",
+            data=RegenerateKeyRequest(**fields),
+            user_api_key_dict=caller,
+            litellm_changed_by=None,
+            user_api_key_cache=MagicMock(),
+            proxy_logging_obj=MagicMock(),
+        )
+    return prisma.db.litellm_verificationtoken.update.await_args.kwargs["data"]
+
+
+_KEY_CHANGE_ADMIN = UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN, api_key="sk-admin", user_id="admin")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generate", "update", "regenerate"])
+async def test_only_proxy_admins_can_set_key_config_model_list(monkeypatch, route):
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    fields = {"config": _KEY_CONFIG}
+
+    with pytest.raises(HTTPException) as exc:
+        await _submit_key_change(route, caller=_make_alice_internal_user(), fields=fields, stored={})
+    assert exc.value.status_code == 403
+    assert "config.model_list" in str(exc.value.detail)
+
+    written = await _submit_key_change(route, caller=_KEY_CHANGE_ADMIN, fields=fields, stored={})
+    assert written["config"] == _KEY_CONFIG
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["update", "regenerate"])
+@pytest.mark.parametrize("fields", [{"config": _KEY_CONFIG}, {"config": {}}, {"tpm_limit": 42}])
+async def test_key_owner_can_keep_or_clear_a_stored_key_config(route, fields):
+    written = await _submit_key_change(
+        route, caller=_make_alice_internal_user(), fields=fields, stored={"config": _KEY_CONFIG}
+    )
+    assert {name: written[name] for name in fields} == fields

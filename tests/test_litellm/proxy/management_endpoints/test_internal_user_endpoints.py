@@ -3677,3 +3677,39 @@ def test_user_update_request_password_hidden_from_repr():
 
     assert "plaintext-secret" not in repr(request)
     assert "plaintext-secret" not in str(request)
+
+
+async def _new_user_as_org_admin(mocker, **fields):
+    from litellm.proxy.management_endpoints import internal_user_endpoints as module
+
+    prisma = mocker.MagicMock()
+    prisma.db.litellm_usertable.count = mocker.AsyncMock(return_value=5)
+    license_check = mocker.MagicMock()
+    license_check.is_over_limit.return_value = False
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma)
+    mocker.patch("litellm.proxy.proxy_server._license_check", license_check)
+    mocker.patch.object(module, "_check_duplicate_user_email", mocker.AsyncMock())
+    mocker.patch.object(module, "_check_duplicate_user_id", mocker.AsyncMock())
+    helper = mocker.patch.object(
+        module, "generate_key_helper_fn", mocker.AsyncMock(side_effect=RuntimeError("reached key creation"))
+    )
+    with pytest.raises(ProxyException) as exc:
+        await module.new_user(
+            data=NewUserRequest(user_email="new@example.com", **fields),
+            user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=LitellmUserRoles.ORG_ADMIN),
+        )
+    return exc.value, helper
+
+
+@pytest.mark.asyncio
+async def test_new_user_non_admin_cannot_set_config_model_list_on_the_created_key(mocker):
+    config = {"model_list": [{"model_name": "gpt-4o", "litellm_params": {"model": "openai/gpt-4o"}}]}
+
+    error, helper = await _new_user_as_org_admin(mocker, config=config)
+    assert str(error.code) == "403"
+    assert "config.model_list" in error.message
+    helper.assert_not_awaited()
+
+    error, helper = await _new_user_as_org_admin(mocker, config=config, auto_create_key=False)
+    assert "reached key creation" in error.message
+    helper.assert_awaited_once()

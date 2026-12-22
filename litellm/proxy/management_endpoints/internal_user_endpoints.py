@@ -40,6 +40,7 @@ from litellm.proxy.management_endpoints.common_utils import (
     validate_finite_spend,
 )
 from litellm.proxy.management_endpoints.key_management_endpoints import (
+    _check_key_config_caller_permission,
     _check_permissions_caller_permission,
     generate_key_helper_fn,
     prepare_metadata_fields,
@@ -450,6 +451,8 @@ async def new_user(
             data=data,
             user_api_key_dict=user_api_key_dict,
         )
+        if data.auto_create_key:
+            _check_key_config_caller_permission(data.config, None, user_api_key_dict)
 
         data_json = data.json()  # type: ignore
         data_json = _update_internal_new_user_params(data_json, data)

@@ -4832,3 +4832,27 @@ async def test_custom_auth_still_allows_permitted_models(monkeypatch, branch, ge
         models=models,
     )
     assert result.user_id == "custom-user"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [{}, {"any": "value"}, {"model_list": []}])
+async def test_key_model_list_applies_to_keys_with_a_stored_config(config):
+    """A non-empty config must not switch off the key's model list or the fallback check."""
+    from litellm.proxy.auth.user_api_key_auth import _enforce_key_and_fallback_model_access
+
+    async def check(request_data):
+        await _enforce_key_and_fallback_model_access(
+            valid_token=UserAPIKeyAuth(api_key="sk-config", models=["gpt-4o-mini"], config=config),
+            request_data=request_data,
+            route="/chat/completions",
+            request=None,
+            llm_model_list=[],
+            llm_router=None,
+        )
+
+    for denied in ({"model": "gpt-4o"}, {"model": "gpt-4o-mini", "fallbacks": ["gpt-4o"]}):
+        with pytest.raises(ProxyException) as exc:
+            await check(denied)
+        assert exc.value.type == ProxyErrorTypes.key_model_access_denied
+
+    await check({"model": "gpt-4o-mini"})
