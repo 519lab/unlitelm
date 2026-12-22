@@ -15,10 +15,13 @@ These are distinct from the A2A agent registry at /v1/agents.
 """
 
 import json
+from collections.abc import Mapping
+from typing import Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+from litellm.proxy.auth.auth_utils import is_request_body_safe
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
 from litellm.proxy.common_utils.http_parsing_utils import (
@@ -67,6 +70,19 @@ def _enforce_caller_supplied_provider_key(
             "permitted for proxy admins."
         ),
     )
+
+
+def _check_merged_request_params(data: Mapping[str, object]) -> None:
+    """
+    Apply the request body rules to fields that arrived inside ``litellm_params_template``, which auth never sees.
+
+    No opt-in applies: these routes have no deployment to scope one, so a caller could pick any host.
+    """
+    try:
+        is_request_body_safe(request_body=dict(data), general_settings={}, llm_router=None, model="")
+    except ValueError as e:
+        reason: Final = str(e).partition(". Clientside passthrough")[0]
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"error": reason}) from e
 
 
 def _merge_query_params_into_data(data: dict, request: Request) -> dict:
@@ -179,6 +195,7 @@ async def create_gemini_agent(
             if key not in data:
                 data[key] = value
     data.setdefault("custom_llm_provider", "gemini")
+    _check_merged_request_params(data)
     _enforce_caller_supplied_provider_key(data, user_api_key_dict)
 
     processor = ProxyBaseLLMRequestProcessing(data=data)
@@ -236,6 +253,7 @@ async def list_gemini_agents(
     srv = _proxy_server_imports()
     data: dict = {"custom_llm_provider": "gemini"}
     _merge_query_params_into_data(data, request)
+    _check_merged_request_params(data)
     _enforce_caller_supplied_provider_key(data, user_api_key_dict)
 
     processor = ProxyBaseLLMRequestProcessing(data=data)
@@ -294,6 +312,7 @@ async def get_gemini_agent(
     srv = _proxy_server_imports()
     data = {"name": name, "custom_llm_provider": "gemini"}
     _merge_query_params_into_data(data, request)
+    _check_merged_request_params(data)
     _enforce_caller_supplied_provider_key(data, user_api_key_dict)
 
     processor = ProxyBaseLLMRequestProcessing(data=data)
@@ -352,6 +371,7 @@ async def delete_gemini_agent(
     srv = _proxy_server_imports()
     data = {"name": name, "custom_llm_provider": "gemini"}
     _merge_query_params_into_data(data, request)
+    _check_merged_request_params(data)
     _enforce_caller_supplied_provider_key(data, user_api_key_dict)
 
     processor = ProxyBaseLLMRequestProcessing(data=data)
@@ -410,6 +430,7 @@ async def list_gemini_agent_versions(
     srv = _proxy_server_imports()
     data = {"name": name, "custom_llm_provider": "gemini"}
     _merge_query_params_into_data(data, request)
+    _check_merged_request_params(data)
     _enforce_caller_supplied_provider_key(data, user_api_key_dict)
 
     processor = ProxyBaseLLMRequestProcessing(data=data)

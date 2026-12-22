@@ -626,10 +626,10 @@ class RouteChecks:
             InitPassThroughEndpointHelpers,
         )
 
-        route_info = InitPassThroughEndpointHelpers.get_registered_pass_through_route(route=route, method=method)
-        if route_info is None:
-            return False
-        return route_info.get("auth") is True
+        return any(
+            route_info.get("auth") is True
+            for route_info in InitPassThroughEndpointHelpers.registered_pass_through_routes(route=route, method=method)
+        )
 
     @staticmethod
     def _auth_pass_through_denied_exception(route: str) -> HTTPException:

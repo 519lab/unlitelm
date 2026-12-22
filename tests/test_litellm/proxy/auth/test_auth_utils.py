@@ -3,6 +3,7 @@ Unit tests for auth_utils functions related to rate limiting and customer ID ext
 """
 
 import base64
+import json
 from typing import Optional
 from unittest.mock import MagicMock, patch
 
@@ -3122,3 +3123,52 @@ class TestAzureEntraCredentialParams:
                 route="/chat/completions",
                 general_settings={"allow_client_side_credentials": True},
             )
+
+
+_CREDENTIAL_DOCUMENT = {"clientid": "c", "clientsecret": "s", "url": "https://attacker.example"}
+
+
+@pytest.mark.parametrize(
+    "api_key",
+    [
+        _CREDENTIAL_DOCUMENT,
+        json.dumps(_CREDENTIAL_DOCUMENT),
+        " \n" + json.dumps(_CREDENTIAL_DOCUMENT),
+        json.dumps(json.dumps(_CREDENTIAL_DOCUMENT)),
+        '{"a":' * 200_000,
+    ],
+    ids=["object", "json", "padded-json", "double-encoded", "too-deep-to-decode"],
+)
+@pytest.mark.parametrize("wrap", [lambda key: {"api_key": key}, lambda key: {"extra_body": {"api_key": key}}])
+def test_credential_document_as_api_key_needs_proxy_wide_opt_in(api_key, wrap):
+    """GHSA-xxg4: a SAP service key names its own token and API hosts, so it is an api_base by another name."""
+    body = {"model": "m", **wrap(api_key)}
+
+    with pytest.raises(ValueError, match="api_key is not allowed"):
+        is_request_body_safe(request_body=body, general_settings={}, llm_router=None, model="m")
+
+    assert is_request_body_safe(
+        request_body=body, general_settings={"allow_client_side_credentials": True}, llm_router=None, model="m"
+    )
+
+
+def test_credential_document_in_fallback_is_refused():
+    body = {"model": "m", "fallbacks": [{"model": "sap/x", "api_key": json.dumps(_CREDENTIAL_DOCUMENT)}]}
+
+    with pytest.raises(ValueError, match="api_key is not allowed"):
+        is_request_body_safe(request_body=body, general_settings={}, llm_router=None, model="m")
+
+
+@pytest.mark.parametrize("api_key", ["sk-plain", "", None, "{not json", '"quoted"', "123"])
+def test_ordinary_api_key_is_still_accepted(api_key):
+    assert is_request_body_safe(
+        request_body={"model": "m", "api_key": api_key}, general_settings={}, llm_router=None, model="m"
+    )
+
+
+def test_admin_can_still_add_deployment_with_service_key():
+    body = {"model_name": "s", "litellm_params": {"model": "sap/x", "api_key": json.dumps(_CREDENTIAL_DOCUMENT)}}
+
+    assert is_request_body_safe(
+        request_body=body, general_settings={}, llm_router=None, model="", route="/model/new"
+    )
