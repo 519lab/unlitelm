@@ -3840,3 +3840,51 @@ async def test_user_info_v2_lists_only_shared_teams_to_team_admin(mocker, caller
 
     assert response.teams == expected_teams
     assert response.user_email == "member@example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused_target, status_code", [("global-admin", 403), ("missing", 404)])
+async def test_delete_user_refused_for_one_target_changes_nothing(mocker, refused_target, status_code):
+    from fastapi import HTTPException
+
+    from litellm.proxy._types import DeleteUserRequest, LiteLLM_TeamTable
+    from litellm.proxy.management_endpoints.internal_user_endpoints import delete_user
+
+    class UserRow(LiteLLM_UserTable):
+        def json(self, **kwargs):  # a Prisma row serializes to a string
+            return self.model_dump_json(**kwargs)
+
+    users = {
+        "target": UserRow(user_id="target", user_role="internal_user", teams=["team-a"]),
+        "global-admin": UserRow(user_id="global-admin", user_role="proxy_admin"),
+    }
+    memberships = [mocker.MagicMock(user_id=user_id, organization_id="org-A") for user_id in ("org-admin", *users)]
+    prisma = _prisma_for_org_admin_delete(mocker, "internal_user")
+    prisma.db.litellm_usertable.find_unique = mocker.AsyncMock(side_effect=lambda where: users.get(where["user_id"]))
+    prisma.db.litellm_organizationmembership.find_many = mocker.AsyncMock(return_value=memberships)
+    prisma.db.litellm_teamtable.find_many = mocker.AsyncMock(
+        return_value=[LiteLLM_TeamTable(team_id="team-a", members_with_roles=[{"user_id": "target", "role": "user"}])]
+    )
+    prisma.db.litellm_teamtable.update = mocker.AsyncMock()
+    mocker.patch("litellm.store_audit_logs", True)
+    audit_log = mocker.patch("litellm.proxy.proxy_server.create_audit_log_for_update", mocker.AsyncMock())
+
+    with pytest.raises(HTTPException) as exc:
+        await delete_user(
+            data=DeleteUserRequest(user_ids=["target", refused_target]),
+            user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=LitellmUserRoles.INTERNAL_USER),
+        )
+
+    assert exc.value.status_code == status_code
+    prisma.db.litellm_teamtable.update.assert_not_called()
+    prisma.db.litellm_usertable.delete_many.assert_not_called()
+    audit_log.assert_not_called()
+
+    await delete_user(
+        data=DeleteUserRequest(user_ids=["target"]),
+        user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=LitellmUserRoles.INTERNAL_USER),
+    )
+    prisma.db.litellm_teamtable.update.assert_awaited_once_with(
+        where={"team_id": "team-a"}, data={"members_with_roles": "[]"}
+    )
+    assert audit_log.call_args.kwargs["request_data"].object_id == "target"

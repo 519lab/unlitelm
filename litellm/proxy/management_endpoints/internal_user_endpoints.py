@@ -2149,7 +2149,8 @@ async def delete_user(
                 continue
             target_org_ids_by_user.setdefault(m.user_id, set()).add(m.organization_id)
 
-    # check that all teams passed exist
+    # Validate every target before writing anything, so a refused call changes nothing
+    user_rows = []
     for user_id in data.user_ids:
         user_row = await UserRepository(prisma_client).table.find_unique(where={"user_id": user_id})
 
@@ -2177,6 +2178,9 @@ async def delete_user(
                 )
             require_removable_by_org_admin(user_id=user_id, target_role=user_row.user_role)
 
+        user_rows.append(user_row)
+
+    for user_row in user_rows:
         # Enterprise Feature - Audit Logging. Enable with litellm.store_audit_logs = True
         # we do this after the first for loop, since first for loop is for validation. we only want this inserted after validation passes
         if litellm.store_audit_logs is True:
@@ -2195,7 +2199,7 @@ async def delete_user(
                         ),
                         changed_by_api_key=user_api_key_dict.api_key,
                         table_name=LitellmTableNames.USER_TABLE_NAME,
-                        object_id=user_id,
+                        object_id=user_row.user_id,
                         action="deleted",
                         updated_values="{}",
                         before_value=_user_row,
