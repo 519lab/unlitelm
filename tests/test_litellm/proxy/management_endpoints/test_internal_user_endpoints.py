@@ -3014,6 +3014,10 @@ async def test_user_info_v2_team_admin_can_query_team_member(mocker):
         side_effect=mock_find_many_teams
     )
 
+    mock_prisma_client.db.litellm_organizationmembership.find_many = mocker.AsyncMock(
+        return_value=[]
+    )
+
     mocker.patch("litellm.proxy.proxy_server.prisma_client", mock_prisma_client)
 
     mock_request = mocker.MagicMock(spec=Request)
@@ -3825,6 +3829,7 @@ async def test_user_info_v2_lists_only_shared_teams_to_team_admin(mocker, caller
 
     prisma = mocker.MagicMock()
     prisma.db.litellm_usertable.find_unique = mocker.AsyncMock(side_effect=find_user)
+    prisma.db.litellm_organizationmembership.find_many = mocker.AsyncMock(return_value=[])
     prisma.db.litellm_teamtable.find_many = mocker.AsyncMock(
         return_value=[
             LiteLLM_TeamTable(team_id="shared-1", members_with_roles=[{"user_id": "team-admin", "role": "admin"}])
@@ -3888,3 +3893,45 @@ async def test_delete_user_refused_for_one_target_changes_nothing(mocker, refuse
         where={"team_id": "team-a"}, data={"members_with_roles": "[]"}
     )
     assert audit_log.call_args.kwargs["request_data"].object_id == "target"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "admin_org, expected_teams",
+    [
+        ("org-of-member", ["shared-1", "private", "shared-2"]),
+        ("other-org", ["shared-1", "shared-2"]),
+    ],
+)
+async def test_user_info_v2_lists_all_teams_to_admin_of_the_users_org(mocker, admin_org, expected_teams):
+    from litellm.proxy._types import LiteLLM_TeamTable
+    from litellm.proxy.management_endpoints.internal_user_endpoints import _check_user_info_v2_access
+
+    users = {
+        "caller": LiteLLM_UserTable(user_id="caller", teams=["shared-1", "shared-2"]),
+        "member": LiteLLM_UserTable(user_id="member", teams=["shared-1", "private", "shared-2"]),
+    }
+    memberships = (
+        {"user_id": "caller", "user_role": "org_admin", "organization_id": admin_org},
+        {"user_id": "member", "user_role": "internal_user", "organization_id": "org-of-member"},
+    )
+
+    async def find_memberships(where):
+        return [mocker.MagicMock(**row) for row in memberships if where.items() <= row.items()]
+
+    prisma = mocker.MagicMock()
+    prisma.db.litellm_usertable.find_unique = mocker.AsyncMock(side_effect=lambda where: users[where["user_id"]])
+    prisma.db.litellm_organizationmembership.find_many = mocker.AsyncMock(side_effect=find_memberships)
+    prisma.db.litellm_teamtable.find_many = mocker.AsyncMock(
+        return_value=[
+            LiteLLM_TeamTable(team_id="shared-1", members_with_roles=[{"user_id": "caller", "role": "admin"}])
+        ]
+    )
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma)
+
+    found = await _check_user_info_v2_access(
+        user_api_key_dict=UserAPIKeyAuth(user_id="caller", user_role=LitellmUserRoles.INTERNAL_USER),
+        target_user_id="member",
+    )
+
+    assert found.teams == expected_teams

@@ -830,6 +830,22 @@ async def user_info(
         raise handle_exception_on_proxy(e)
 
 
+async def _target_in_caller_admin_org(
+    prisma_client: "PrismaClient",
+    caller_user_id: str,
+    target_user_id: str,
+) -> bool:
+    memberships = OrganizationMembershipRepository(prisma_client).table
+    admin_memberships = await memberships.find_many(
+        where={"user_id": caller_user_id, "user_role": LitellmUserRoles.ORG_ADMIN.value}
+    )
+    if not admin_memberships:
+        return False
+    admin_org_ids = frozenset(membership.organization_id for membership in admin_memberships)
+    target_memberships = await memberships.find_many(where={"user_id": target_user_id})
+    return any(membership.organization_id in admin_org_ids for membership in target_memberships)
+
+
 async def _check_user_info_v2_access(
     user_api_key_dict: UserAPIKeyAuth,
     target_user_id: str,
@@ -844,6 +860,7 @@ async def _check_user_info_v2_access(
     1. Proxy admins / proxy admin viewers can access any user
     2. User can access their own info
     3. Team admins can access info of users in their teams, listing only the teams the caller also belongs to
+       unless the caller is also an org admin of one of the user's organizations
 
     Raises on unexpected DB errors so they surface as 500s, not silent 404s.
     """
@@ -883,6 +900,12 @@ async def _check_user_info_v2_access(
                 if _is_user_team_admin(user_api_key_dict=user_api_key_dict, team_obj=team_obj):
                     # Check if target user is in this team
                     if team.team_id in (target_user.teams or []):
+                        if await _target_in_caller_admin_org(
+                            prisma_client=prisma_client,
+                            caller_user_id=user_api_key_dict.user_id,
+                            target_user_id=target_user_id,
+                        ):
+                            return target_user
                         shared_teams = [team_id for team_id in target_user.teams if team_id in caller_user.teams]
                         return LiteLLM_UserTable(**{**target_user.model_dump(), "teams": shared_teams})
 
