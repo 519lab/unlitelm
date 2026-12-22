@@ -10,6 +10,8 @@ release a version is based on is the `version` in `pyproject.toml`.
 ## [Unreleased]
 
 ### Fixed
+- `/organization/member_add` accepts `user_email`; it always answered 500. A new address creates the user. Only a proxy admin can add an existing user this way, so an organization admin gets 403 and should send `user_id`. An address shared by several users answers 400 (#248)
+- `/v1/tool/policy` can block or allow a tool for one team. It answered 500 for every request with a `team_id` (#248)
 - When a connection to a provider fails, the retry now repeats the same request. `PUT`, `PATCH` and `DELETE` were sent again as `POST`, raw bodies and uploaded files were left out, and a retried stream broke off partway (#246)
 - A `POST` or `PATCH` is no longer sent a second time when the connection drops after the provider may have received it, which could run and bill a completion twice. The error now reaches the router, whose `num_retries` and fallbacks decide what happens next (#246)
 

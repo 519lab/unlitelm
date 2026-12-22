@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from litellm._uuid import uuid
 from typing import Optional, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -772,3 +773,51 @@ async def test_organization_member_delete_protects_global_admins(caller_role, ta
                 await remove_target()
             assert exc.value.status_code == 403
             prisma.db.litellm_organizationmembership.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "existing, member, may_match_email, expected",
+    [
+        (["ann"], {"user_email": "a@example.com"}, True, "ann"),
+        (["ann"], {"user_email": "a@example.com"}, False, 403),
+        (["ann", "ann-2"], {"user_email": "a@example.com"}, True, 400),
+        (["ann"], {"user_id": "bob", "user_email": "a@example.com"}, True, 400),
+        (["ann"], {"user_id": "ann", "user_email": "a@example.com"}, False, "ann"),
+        ([], {"user_id": "new", "user_email": "a@example.com"}, False, "new"),
+    ],
+    ids=["proxy admin", "org admin", "shared email", "email of another user", "by user id", "new user"],
+)
+async def test_add_member_to_organization_by_email(existing, member, may_match_email, expected):
+    from litellm.proxy._types import LiteLLM_UserTable, OrgMember
+    from litellm.proxy.management_endpoints.organization_endpoints import add_member_to_organization
+
+    async def create_membership(data):
+        now = datetime.now(timezone.utc)
+        return MagicMock(model_dump=lambda: {**data, "created_at": now, "updated_at": now})
+
+    async def insert_user(data, table_name):
+        return LiteLLM_UserTable(user_id=data["user_id"], user_email=data["user_email"])
+
+    prisma = MagicMock()
+    prisma.insert_data = AsyncMock(side_effect=insert_user)
+    prisma.db.litellm_usertable = _user_table_with_prisma_lookup_rules(
+        [LiteLLM_UserTable(user_id=user_id, user_email="a@example.com") for user_id in existing]
+    )
+    prisma.db.litellm_organizationmembership.create = AsyncMock(side_effect=create_membership)
+    add = add_member_to_organization(
+        member=OrgMember(role="internal_user", **member),
+        organization_id="org-1",
+        prisma_client=prisma,
+        may_match_email=may_match_email,
+    )
+
+    if isinstance(expected, int):
+        with pytest.raises(HTTPException) as exc:
+            await add
+        assert exc.value.status_code == expected
+        prisma.db.litellm_organizationmembership.create.assert_not_called()
+        return
+    user, membership = await add
+    assert (user.user_id, membership.user_id) == (expected, expected)
+    assert prisma.insert_data.called == (not existing)
