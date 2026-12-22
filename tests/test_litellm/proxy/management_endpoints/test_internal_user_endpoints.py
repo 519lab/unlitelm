@@ -3795,3 +3795,48 @@ async def test_user_info_for_proxy_admin_drops_team_callback_config(mocker):
 
     assert "litellm_enc::" not in response.model_dump_json()
     assert response.teams[0].metadata == {"cost_center": "cc-1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller_id, caller_role, expected_teams",
+    [
+        ("team-admin", LitellmUserRoles.INTERNAL_USER, ["shared-1", "shared-2"]),
+        ("member", LitellmUserRoles.INTERNAL_USER, ["shared-1", "private", "shared-2"]),
+        ("admin", LitellmUserRoles.PROXY_ADMIN, ["shared-1", "private", "shared-2"]),
+        ("viewer", LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, ["shared-1", "private", "shared-2"]),
+    ],
+)
+async def test_user_info_v2_lists_only_shared_teams_to_team_admin(mocker, caller_id, caller_role, expected_teams):
+    from fastapi import Request
+
+    from litellm.proxy._types import LiteLLM_TeamTable
+    from litellm.proxy.management_endpoints.internal_user_endpoints import user_info_v2
+
+    users = {
+        "team-admin": LiteLLM_UserTable(user_id="team-admin", teams=["shared-1", "shared-2", "unrelated"]),
+        "member": LiteLLM_UserTable(
+            user_id="member", user_email="member@example.com", teams=["shared-1", "private", "shared-2"]
+        ),
+    }
+
+    async def find_user(where):
+        return users.get(where["user_id"])
+
+    prisma = mocker.MagicMock()
+    prisma.db.litellm_usertable.find_unique = mocker.AsyncMock(side_effect=find_user)
+    prisma.db.litellm_teamtable.find_many = mocker.AsyncMock(
+        return_value=[
+            LiteLLM_TeamTable(team_id="shared-1", members_with_roles=[{"user_id": "team-admin", "role": "admin"}])
+        ]
+    )
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma)
+
+    response = await user_info_v2(
+        request=mocker.MagicMock(spec=Request),
+        user_id="member",
+        user_api_key_dict=UserAPIKeyAuth(user_id=caller_id, user_role=caller_role),
+    )
+
+    assert response.teams == expected_teams
+    assert response.user_email == "member@example.com"

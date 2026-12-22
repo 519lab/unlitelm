@@ -843,7 +843,7 @@ async def _check_user_info_v2_access(
     Access rules:
     1. Proxy admins / proxy admin viewers can access any user
     2. User can access their own info
-    3. Team admins can access info of users in their teams
+    3. Team admins can access info of users in their teams, listing only the teams the caller also belongs to
 
     Raises on unexpected DB errors so they surface as 500s, not silent 404s.
     """
@@ -883,7 +883,8 @@ async def _check_user_info_v2_access(
                 if _is_user_team_admin(user_api_key_dict=user_api_key_dict, team_obj=team_obj):
                     # Check if target user is in this team
                     if team.team_id in (target_user.teams or []):
-                        return target_user
+                        shared_teams = [team_id for team_id in target_user.teams if team_id in caller_user.teams]
+                        return LiteLLM_UserTable(**{**target_user.model_dump(), "teams": shared_teams})
 
     return None
 
@@ -908,7 +909,7 @@ async def user_info_v2(
 
     Access control:
     - Proxy admins can query any user
-    - Team admins can query users within their teams
+    - Team admins can query users within their teams; the response lists only the teams they share
     - Internal users can only query themselves (omit user_id or pass own)
     - Returns 404 for non-existent users or unauthorized access
 
