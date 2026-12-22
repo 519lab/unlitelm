@@ -17,7 +17,7 @@ import json
 import traceback
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Any, Dict, Final, List, Optional, Union, cast
+from typing import Any, Dict, Final, List, Optional, TypeVar, Union, cast
 
 import fastapi
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -28,6 +28,7 @@ from litellm._uuid import uuid
 from litellm.proxy._types import *
 from litellm.proxy.auth.auth_checks import get_team_object, get_user_object
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+from litellm.proxy.common_utils.callback_utils import strip_callback_config
 from litellm.proxy.hooks.user_management_event_hooks import UserManagementEventHooks
 from litellm.proxy.management_endpoints.common_daily_activity import (
     get_daily_activity,
@@ -711,6 +712,17 @@ def _redact_scim_enterprise_metadata(
     return {k: v for k, v in metadata.items() if k not in _SCIM_DIRECTORY_METADATA_KEYS}
 
 
+_TeamRow = TypeVar("_TeamRow", bound=BaseModel)
+
+
+def _without_callback_config(team: _TeamRow) -> _TeamRow:
+    """Any team member can read /user/info, so it must not carry the team's callback credentials."""
+    metadata = getattr(team, "metadata", None)
+    if not isinstance(metadata, dict):
+        return team
+    return team.model_copy(update={"metadata": strip_callback_config(metadata)})
+
+
 def _build_user_info_response(
     user_id: Optional[str],
     user_info: Optional[Any],
@@ -735,7 +747,7 @@ def _build_user_info_response(
         user_id=user_id,
         user_info=_user_info,
         keys=returned_keys,
-        teams=team_list,
+        teams=[_without_callback_config(team) for team in team_list],
     )
 
 
@@ -1026,7 +1038,7 @@ async def _get_user_info_for_proxy_admin(user_api_key_dict: UserAPIKeyAuth):
         user_id=admin_user_id,
         user_info=admin_user_info,
         keys=returned_keys,
-        teams=_teams_in_db,
+        teams=[_without_callback_config(team) for team in _teams_in_db],
     )
 
 

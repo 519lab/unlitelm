@@ -3750,3 +3750,48 @@ async def test_delete_user_still_allows_permitted_deletions(mocker, caller_role,
     )
 
     prisma.db.litellm_usertable.delete_many.assert_called_once_with(where={"user_id": {"in": ["target"]}})
+
+
+_TEAM_METADATA_WITH_CALLBACKS = {
+    "cost_center": "cc-1",
+    "logging": [{"callback_name": "langfuse", "callback_vars": {"langfuse_secret_key": "litellm_enc::logging"}}],
+    "callback_settings": {"callback_vars": {"langfuse_secret_key": "litellm_enc::settings"}},
+}
+
+
+def test_build_user_info_response_drops_team_callback_config():
+    from litellm.proxy._types import LiteLLM_TeamTable
+    from litellm.proxy.management_endpoints.internal_user_endpoints import _build_user_info_response
+
+    teams = [
+        LiteLLM_TeamTable(team_id="team-b", team_alias="b", metadata=_TEAM_METADATA_WITH_CALLBACKS),
+        LiteLLM_TeamTable(team_id="team-a", team_alias="a", metadata=None),
+    ]
+
+    response = _build_user_info_response(
+        user_id="member", user_info={"user_id": "member"}, keys=None, team_list=teams, teams_1=None
+    )
+
+    assert "litellm_enc::" not in response.model_dump_json()
+    assert [(team.team_id, team.metadata) for team in response.teams] == [
+        ("team-a", None),
+        ("team-b", {"cost_center": "cc-1"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_user_info_for_proxy_admin_drops_team_callback_config(mocker):
+    from litellm.proxy.management_endpoints.internal_user_endpoints import _get_user_info_for_proxy_admin
+
+    prisma = mocker.MagicMock()
+    prisma.db.query_raw = mocker.AsyncMock(
+        return_value=[{"keys": None, "teams": [{"team_id": "team-a", "metadata": _TEAM_METADATA_WITH_CALLBACKS}]}]
+    )
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma)
+
+    response = await _get_user_info_for_proxy_admin(
+        user_api_key_dict=UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN)
+    )
+
+    assert "litellm_enc::" not in response.model_dump_json()
+    assert response.teams[0].metadata == {"cost_center": "cc-1"}
