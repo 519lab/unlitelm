@@ -12,6 +12,7 @@ import os
 import random
 import time
 import traceback
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
@@ -53,6 +54,7 @@ from litellm.proxy._types import (
     SpendUpdateQueueItem,
     ToolDiscoveryQueueItem,
 )
+from litellm.proxy.db.column_types import DAILY_SPEND_COLUMNS, SPEND_LOG_COLUMNS, conform_columns
 from litellm.proxy.db.db_transaction_queue.daily_spend_update_queue import (
     DailySpendUpdateQueue,
 )
@@ -99,6 +101,26 @@ def _extract_cache_creation_tokens(usage_obj: dict) -> int:
         return int(explicit)
     details = usage_obj.get("prompt_tokens_details") or {}
     return int(details.get("cache_write_tokens", 0) or details.get("cache_creation_tokens", 0) or 0)
+
+
+def _writable_daily_rows(
+    transactions: Mapping[str, Mapping[str, object]], entity_id_field: str
+) -> Dict[str, Mapping[str, object]]:
+    """
+    Rows whose columns all hold scalars, without those whose entity id was not one: they belong to no entity.
+
+    A null id is written as "", like other unassigned spend. The id is part of the unique key, and Prisma refuses a
+    null there by failing the whole batch.
+
+    Runs right before the write, so it also covers tags and entries replayed from Redis, which an older pod may
+    have queued unchecked.
+    """
+    conformed: Final = {key: conform_columns(row, DAILY_SPEND_COLUMNS) for key, row in transactions.items()}
+    return {
+        key: {**row, entity_id_field: row.get(entity_id_field) or ""}
+        for key, row in conformed.items()
+        if row.get(entity_id_field) is not None or transactions[key].get(entity_id_field) is None
+    }
 
 
 class DBSpendUpdateWriter:
@@ -180,6 +202,11 @@ class DBSpendUpdateWriter:
 
             if team_id is not None and team_id != "":
                 payload["team_id"] = team_id
+
+            # Every spend table is written from this payload, and its values can come from the request body
+            payload = cast(  # cast-ok: the conformed copy has the payload's keys
+                SpendLogsPayload, conform_columns(payload, SPEND_LOG_COLUMNS)
+            )
 
             if disable_spend_logs is False:
                 await self._insert_spend_log_to_db(
@@ -1511,6 +1538,11 @@ class DBSpendUpdateWriter:
         BATCH_SIZE = 100
         start_time = time.time()
 
+        # In place, because the caller's dict is what gets drained as batches are written
+        writable_rows = _writable_daily_rows(daily_spend_transactions, entity_id_field)
+        daily_spend_transactions.clear()
+        daily_spend_transactions.update(writable_rows)
+
         try:
             while daily_spend_transactions:
                 for i in range(n_retry_times + 1):
@@ -1555,7 +1587,7 @@ class DBSpendUpdateWriter:
                                             entity_id_field: entity_id,
                                             "date": transaction["date"],
                                             "api_key": transaction["api_key"],
-                                            "model": transaction["model"],
+                                            "model": transaction.get("model") or "",
                                             "custom_llm_provider": transaction.get("custom_llm_provider") or "",
                                             "mcp_namespaced_tool_name": transaction.get("mcp_namespaced_tool_name")
                                             or "",
@@ -1571,7 +1603,7 @@ class DBSpendUpdateWriter:
                                         entity_id_field: entity_id,
                                         "date": transaction["date"],
                                         "api_key": transaction["api_key"],
-                                        "model": transaction.get("model"),
+                                        "model": transaction.get("model") or "",
                                         "model_group": transaction.get("model_group"),
                                         "mcp_namespaced_tool_name": transaction.get("mcp_namespaced_tool_name") or "",
                                         "custom_llm_provider": transaction.get("custom_llm_provider"),
@@ -2091,6 +2123,8 @@ class DBSpendUpdateWriter:
         else:
             raise ValueError(f"Invalid request_tags: {payload['request_tags']}")
         for tag in request_tags:
+            if tag in (None, ""):
+                continue
             endpoint_str = base_daily_transaction.get("endpoint") or ""
             daily_transaction_key = f"{tag}_{base_daily_transaction['date']}_{payload['api_key']}_{payload['model']}_{payload['custom_llm_provider']}_{endpoint_str}"
             daily_transaction = DailyTagSpendTransaction(

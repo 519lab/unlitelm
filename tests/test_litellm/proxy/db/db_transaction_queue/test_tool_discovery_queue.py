@@ -73,3 +73,11 @@ def test_empty_tool_name_ignored(queue):
 def test_flush_returns_list(queue):
     result = queue.flush()
     assert isinstance(result, list)
+
+
+def test_tool_fields_that_are_not_text_do_not_reach_the_registry(queue):
+    queue.add_update({"tool_name": {"marker": 1}})
+    queue.add_update({"tool_name": ["marker"]})
+    queue.add_update({"tool_name": "my_tool", "key_alias": {"marker": 1}, "origin": ["marker"]})
+
+    assert queue.flush() == [{"tool_name": "my_tool", "key_alias": None, "origin": None}]

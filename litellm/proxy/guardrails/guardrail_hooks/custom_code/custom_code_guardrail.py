@@ -36,7 +36,8 @@ Example: block when response rejects the user (input_type response only):
 
 import asyncio
 import threading
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Type, cast
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Dict, Final, List, Literal, Optional, Type, cast
 
 from fastapi import HTTPException
 
@@ -50,6 +51,7 @@ from litellm.types.guardrails import GuardrailEventHooks
 from litellm.types.proxy.guardrails.guardrail_hooks.base import GuardrailConfigModel
 from litellm.types.utils import GenericGuardrailAPIInputs
 
+from .plain_data import plain_copy, plain_fields, write_back_items
 from .sandbox import build_sandbox_globals, compile_sandboxed
 
 if TYPE_CHECKING:
@@ -227,22 +229,43 @@ class CustomCodeGuardrail(CustomGuardrail):
             raise CustomCodeExecutionError("Custom code guardrail not compiled")
 
         try:
-            # Prepare inputs dict for the function
+            untouched_inputs: Final = plain_fields(inputs, dump_models=True)
+            sandbox_inputs: Final = plain_fields(inputs, dump_models=True)
+            sandbox_messages: Final = sandbox_inputs.get("structured_messages")
 
             # Prepare request_data with safe subset of information
             safe_request_data = self._prepare_safe_request_data(request_data)
 
             # Execute the custom function - handle both sync and async functions
-            result = self._compiled_function(inputs, safe_request_data, input_type)
+            result = self._compiled_function(sandbox_inputs, safe_request_data, input_type)
 
             # If the function is async (returns a coroutine), await it
             if asyncio.iscoroutine(result):
                 result = await result
 
+            # Code may edit its inputs in place instead of returning modify(), so carry those edits over
+            messages: Final = inputs.get("structured_messages")
+            edited_in_place: Final = (
+                isinstance(messages, list)
+                and isinstance(sandbox_messages, list)
+                and sandbox_inputs.get("structured_messages") is sandbox_messages
+            )
+            if edited_in_place:
+                write_back_items(messages, untouched_inputs["structured_messages"], sandbox_messages)
+            edits: Final = {
+                key: value
+                for key, value in sandbox_inputs.items()
+                if value != untouched_inputs.get(key) and not (edited_in_place and key == "structured_messages")
+            }
+
             # Process the result
             return self._process_result(
                 result=result,
-                inputs=inputs,
+                inputs=(
+                    cast(GenericGuardrailAPIInputs, {**inputs, **edits})  # cast-ok: edits only replace input keys
+                    if edits
+                    else inputs
+                ),
                 request_data=request_data,
                 input_type=input_type,
             )
@@ -268,7 +291,8 @@ class CustomCodeGuardrail(CustomGuardrail):
         Prepare a safe subset of request_data for code execution.
 
         This filters out sensitive information and provides only what's
-        needed for guardrail logic.
+        needed for guardrail logic, as plain data the code cannot use to reach
+        the proxy or change the request.
 
         Args:
             request_data: The full request data
@@ -276,12 +300,13 @@ class CustomCodeGuardrail(CustomGuardrail):
         Returns:
             Safe subset of request data
         """
+        metadata: Final = request_data.get("metadata")
         return {
-            "model": request_data.get("model"),
-            "user_id": request_data.get("user_api_key_user_id"),
-            "team_id": request_data.get("user_api_key_team_id"),
-            "end_user_id": request_data.get("user_api_key_end_user_id"),
-            "metadata": request_data.get("metadata", {}),
+            "model": plain_copy(request_data.get("model")),
+            "user_id": plain_copy(request_data.get("user_api_key_user_id")),
+            "team_id": plain_copy(request_data.get("user_api_key_team_id")),
+            "end_user_id": plain_copy(request_data.get("user_api_key_end_user_id")),
+            "metadata": plain_fields(metadata) if isinstance(metadata, Mapping) else {},
         }
 
     def _process_result(

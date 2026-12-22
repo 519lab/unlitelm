@@ -7,10 +7,11 @@ cycle (~30s). The seen-set is cleared on every flush so that call_count
 increments in subsequent cycles rather than stopping after the first flush.
 """
 
-from typing import List, Set
+from typing import List, Set, cast
 
 from litellm._logging import verbose_proxy_logger
 from litellm.proxy._types import ToolDiscoveryQueueItem
+from litellm.proxy.db.column_types import TOOL_COLUMNS, conform_columns
 
 
 class ToolDiscoveryQueue:
@@ -30,6 +31,10 @@ class ToolDiscoveryQueue:
 
     def add_update(self, item: ToolDiscoveryQueueItem) -> None:
         """Enqueue a tool discovery item if tool_name has not been seen before."""
+        # Tool names are read from the request body, so they can be any JSON value
+        item = cast(  # cast-ok: the conformed copy has the item's keys
+            ToolDiscoveryQueueItem, conform_columns(item, TOOL_COLUMNS)
+        )
         tool_name = item.get("tool_name", "")
         if not tool_name:
             return

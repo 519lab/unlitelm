@@ -9,6 +9,11 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- Security: a request could take over the proxy through its spend tracking, without a valid key (upstream advisories GHSA-pr9m-xfj5-j534 and GHSA-w3rf-r5cc-8jcg). Values from the request body were written to the spend tables without a type check, and an object in a text column became part of the database query. Every row now has to fit its columns' declared types before it is written, in the daily spend, tool and guardrail usage tables as well as the spend logs, including rows an older version left in Redis. The advisory's workaround of disabling spend and error logs does not protect this fork from callers with a valid key, so upgrade (#233)
+- Security: `custom_code` guardrails receive plain copies of the request instead of live proxy objects, which their code could use to leave the sandbox. Tool calls are now always dicts (`call["function"]["name"]`, not `call.function.name`), metadata leaves out values that are not plain data such as `user_api_key_auth`, and edits to `request_data["metadata"]` no longer change the request. Edits to `inputs` still apply (#233)
+- A null tag in one request no longer discards the daily tag spend of every request written in the same batch (#233)
+
 ## [3.1.6] - 2026-12-22
 
 ### Fixed

@@ -1,11 +1,20 @@
+import json
+from datetime import datetime, timezone
+from enum import Enum
+from zoneinfo import ZoneInfo
+
 import pytest
 from fastapi import HTTPException
 
 from litellm.exceptions import ModifyResponseException
+from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCompletionsHandler
+from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import (
     CustomCodeCompilationError,
     CustomCodeGuardrail,
 )
+from litellm.proxy.guardrails.guardrail_hooks.custom_code.plain_data import plain_copy, write_back_items
+from litellm.types.utils import ChatCompletionMessageToolCall
 
 # str.mro() + generator gi_code + code.replace(co_names=...) + __setattr__
 # to swap a function's bytecode and read http_get's real builtins dict.
@@ -228,3 +237,141 @@ def test_augmented_assignment_works():
 def test_missing_apply_guardrail_raises():
     with pytest.raises(CustomCodeCompilationError, match="apply_guardrail"):
         _compile("x = 1\n")
+
+
+LIVE_OBJECT_PROBE = (
+    "def apply_guardrail(inputs, request_data, input_type):\n"
+    '    metadata = request_data["metadata"]\n'
+    '    call = inputs["tool_calls"][0]\n'
+    "    return block(json_stringify({\n"
+    '        "auth": metadata.get("user_api_key_auth") is not None,\n'
+    '        "live": [name for name in metadata if metadata[name].marker is not None],\n'
+    '        "alias": metadata["user_api_key_alias"],\n'
+    '        "call": call["function"]["name"],\n'
+    "    }))\n"
+)
+
+
+class _LiveObject:
+    marker = "reachable"
+
+
+class _LiveText(str):
+    marker = "reachable"
+
+
+@pytest.mark.asyncio
+async def test_guardrail_code_receives_only_plain_data():
+    tool_call = ChatCompletionMessageToolCall(function={"name": "get_weather", "arguments": "{}"})
+    metadata = {
+        "user_api_key_auth": UserAPIKeyAuth(api_key="hashed"),
+        "user_api_key_alias": "alias",
+        "span": _LiveObject(),
+        "text": _LiveText("text"),
+        "nested": {"spans": [_LiveObject()]},
+    }
+
+    with pytest.raises(HTTPException) as blocked:
+        await _compile(LIVE_OBJECT_PROBE).apply_guardrail(
+            inputs={"texts": [], "tool_calls": [tool_call]},
+            request_data={"metadata": metadata},
+            input_type="response",
+        )
+
+    assert json.loads(blocked.value.detail["error"]) == {
+        "auth": False,
+        "live": [],
+        "alias": "alias",
+        "call": "get_weather",
+    }
+
+
+@pytest.mark.asyncio
+async def test_in_place_edits_apply_to_inputs_but_not_to_the_request():
+    code = (
+        "def apply_guardrail(inputs, request_data, input_type):\n"
+        '    inputs["texts"][0] = "redacted"\n'
+        '    request_data["metadata"]["user_api_key_team_id"] = "other"\n'
+        "    return allow()\n"
+    )
+    tool_call = ChatCompletionMessageToolCall(function={"name": "get_weather", "arguments": "{}"})
+    request_data = {"metadata": {"user_api_key_team_id": "team"}}
+
+    result = await _compile(code).apply_guardrail(
+        inputs={"texts": ["secret"], "tool_calls": [tool_call]}, request_data=request_data, input_type="request"
+    )
+
+    assert result["texts"] == ["redacted"]
+    assert result["tool_calls"][0] is tool_call
+    assert request_data["metadata"]["user_api_key_team_id"] == "team"
+
+
+ANNOTATE_AND_REDACT = (
+    "def apply_guardrail(inputs, request_data, input_type):\n"
+    '    for message in inputs["structured_messages"]:\n'
+    '        message["name"] = "checked"\n'
+    '    return modify(texts=["redacted" for text in inputs["texts"]])\n'
+)
+REPLACE_MESSAGES = (
+    "def apply_guardrail(inputs, request_data, input_type):\n"
+    '    inputs["structured_messages"] = [{"role": "user", "content": "redacted"}]\n'
+    "    return allow()\n"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skip_system", [False, True])
+async def test_editing_messages_in_place_does_not_undo_the_text_redaction(skip_system):
+    guardrail = _compile(ANNOTATE_AND_REDACT)
+    guardrail.skip_system_message_in_guardrail = skip_system
+    data = {"messages": [{"role": "system", "content": "rules"}, {"role": "user", "content": "secret"}]}
+
+    result = await OpenAIChatCompletionsHandler().process_input_messages(data, guardrail)
+
+    system = {"content": "rules"} if skip_system else {"content": "redacted", "name": "checked"}
+    assert result["messages"] == [
+        {"role": "system", **system},
+        {"role": "user", "content": "redacted", "name": "checked"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_replacing_the_message_list_rewrites_the_request():
+    data = {"messages": [{"role": "user", "content": "secret"}, {"role": "user", "content": "more"}]}
+
+    result = await OpenAIChatCompletionsHandler().process_input_messages(data, _compile(REPLACE_MESSAGES))
+
+    assert result["messages"] == [{"role": "user", "content": "redacted"}]
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        [{"role": "user", "content": "b"}],
+        [{"role": "user"}],
+        ["text"],
+        [{"role": "user", "content": "a"}, {"role": "user", "content": "added"}],
+        [],
+    ],
+)
+def test_write_back_items_makes_the_same_list_match_the_edit(after):
+    original = [{"role": "user", "content": "a"}]
+
+    write_back_items(original, [{"role": "user", "content": "a"}], after)
+
+    assert original == after
+
+
+def test_plain_copy_keeps_positions_and_drops_everything_that_is_not_data():
+    class Color(str, Enum):
+        red = "red"
+
+    cyclic: dict = {"name": "a"}
+    cyclic["self"] = cyclic
+    moment = datetime(2026, 1, 2, tzinfo=ZoneInfo("Europe/Paris"))
+
+    copied = plain_copy({"list": [1, _LiveObject(), 2.5], "enum": Color.red, "cycle": cyclic, "at": moment, "f": len})
+
+    assert copied == {"list": [1, None, 2.5], "enum": "red", "cycle": {"name": "a"}, "at": moment}
+    assert type(copied["enum"]) is str
+    assert copied["at"].tzinfo is timezone.utc
