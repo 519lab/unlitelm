@@ -13,10 +13,10 @@ model/{model_id}/update - PATCH endpoint for model update.
 import asyncio
 import datetime
 import json
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union, cast
+from typing import Any, Dict, Final, List, Literal, Optional, Set, Tuple, Union, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from litellm._logging import verbose_proxy_logger
 from litellm._uuid import uuid
@@ -65,6 +65,8 @@ from litellm.types.router import (
 from litellm.utils import get_utc_datetime
 
 router = APIRouter()
+
+_JSON_OBJECT: Final = TypeAdapter(dict[str, object])
 
 
 async def update_team(*args, **kwargs):
@@ -288,7 +290,7 @@ async def patch_model(
             )
         )
 
-        return updated_model
+        return _model_write_response(updated_model, user_api_key_dict)
 
     except Exception as e:
         verbose_proxy_logger.exception(f"Error in patch_model: {str(e)}")
@@ -465,6 +467,29 @@ async def unblock_model(
 ####################################################################################
 ####################################################################################
 ####################################################################################
+
+
+def _model_write_response(
+    row: LiteLLM_ProxyModelTable, user_api_key_dict: UserAPIKeyAuth
+) -> LiteLLM_ProxyModelTable | dict[str, object]:
+    """
+    The stored row, without its encrypted values unless the caller is a proxy admin.
+
+    Strings in a stored row's litellm_params are encrypted with the proxy's salt key, so returning one would hand the
+    caller the ciphertext of a value they chose. Nested values are stored as sent and can hold credentials.
+    """
+    if user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN:
+        return row
+    payload: Final = _JSON_OBJECT.validate_json(row.model_dump_json())
+    stored: Final = payload.get("litellm_params")
+    params: Final = (
+        _JSON_OBJECT.validate_json(stored) if isinstance(stored, str) else _JSON_OBJECT.validate_python(stored or {})
+    )
+    redacted: Final = {
+        key: value if value is None or isinstance(value, (bool, int, float)) else "REDACTED"
+        for key, value in params.items()
+    }
+    return {**payload, "litellm_params": json.dumps(redacted) if isinstance(stored, str) else redacted}
 
 
 async def _add_model_to_db(
@@ -1358,7 +1383,7 @@ async def add_new_model(
             )
         )
 
-        return model_response
+        return _model_write_response(model_response, user_api_key_dict)
 
     except Exception as e:
         verbose_proxy_logger.exception(
@@ -1502,7 +1527,7 @@ async def update_model(
                 )
             )
 
-            return model_response
+            return _model_write_response(model_response, user_api_key_dict)
     except Exception as e:
         verbose_proxy_logger.exception(
             "litellm.proxy.proxy_server.update_model(): Exception occured - {}".format(str(e))

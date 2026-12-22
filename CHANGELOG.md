@@ -10,6 +10,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 ## [Unreleased]
 
 ### Fixed
+- Security: `/model/new`, `/model/update` and `PATCH /model/{id}/update` returned a model's encrypted parameters to team admins. Anyone but a proxy admin now gets `REDACTED` for every value that is not a number or a flag (upstream advisory GHSA-64mg-x7c3-hgj7, #240)
 - Security: `/audit` and `/audit/{id}` let an organization admin read the audit log of every organization. They now require a proxy admin or proxy admin viewer, so they also answer 403 on a proxy with no master key (upstream advisory GHSA-grcm-25j3-jhgf, #238)
 - Security: an organization admin could delete a proxy admin's account or remove them from an organization. Both now answer 403 (upstream advisory GHSA-c66c-rh2j-r8qc, #238)
 - Security: `/user/info` no longer returns a team's stored callback credentials. Read them with `/team/{team_id}/callback` (upstream advisory GHSA-32cr-5g4j-jxgv, #238)
