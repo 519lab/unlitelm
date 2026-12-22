@@ -1,5 +1,5 @@
 import math
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Final, Optional, Union
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel
@@ -47,6 +47,24 @@ from litellm.repositories.team_repository import TeamRepository
 if TYPE_CHECKING:
     from litellm.proxy._types import NewProjectRequest, UpdateProjectRequest
     from litellm.proxy.utils import PrismaClient, ProxyLogging
+
+
+_GLOBAL_ADMIN_ROLES: Final = frozenset(
+    {LitellmUserRoles.PROXY_ADMIN.value, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value}
+)
+
+
+def require_removable_by_org_admin(user_id: str, target_role: str | None) -> None:
+    """Raise 403 when an org admin targets a user holding a proxy-wide admin role.
+
+    Belonging to the caller's organization does not put a proxy-wide admin
+    account under that organization's control.
+    """
+    if target_role in _GLOBAL_ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": f"User {user_id} is a global admin. Only PROXY_ADMIN may remove a global admin user."},
+        )
 
 
 def require_caller_user_id_for_non_admin(
@@ -100,6 +118,45 @@ def _check_passthrough_routes_caller_permission(
         raise HTTPException(
             status_code=403,
             detail={"error": f"Only proxy admins can set `metadata.allowed_passthrough_routes` on a {entity}."},
+        )
+
+
+def _metadata_value(metadata: object, field: str) -> object:
+    return metadata.get(field) if isinstance(metadata, dict) else None
+
+
+def _opted_out_guardrail_names(metadata: object) -> tuple[object, ...]:
+    names = _metadata_value(metadata, "opted_out_global_guardrails")
+    return tuple(names) if isinstance(names, list) else ()
+
+
+def _check_guardrail_opt_out_caller_permission(
+    metadata: object,
+    user_api_key_dict: UserAPIKeyAuth,
+    *,
+    disable_global_guardrails: bool | None = None,
+    existing_metadata: object = None,
+    entity: str = "key",
+) -> None:
+    """
+    Only proxy admins may exempt a key or team from default-on guardrails, through
+    `disable_global_guardrails` (top-level or under `metadata`) or by adding a name to
+    `metadata.opted_out_global_guardrails`. Opt-outs that are already stored can be
+    resent, shortened or cleared, so unrelated edits to an exempted object still work.
+    """
+    if user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN.value:
+        return
+    requests_disable = bool(disable_global_guardrails) or bool(_metadata_value(metadata, "disable_global_guardrails"))
+    if requests_disable and _metadata_value(existing_metadata, "disable_global_guardrails") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": f"Only proxy admins can set `disable_global_guardrails` on a {entity}."},
+        )
+    stored_names = _opted_out_guardrail_names(existing_metadata)
+    if any(name not in stored_names for name in _opted_out_guardrail_names(metadata)):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": f"Only proxy admins can add to `opted_out_global_guardrails` on a {entity}."},
         )
 
 

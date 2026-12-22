@@ -296,3 +296,18 @@ async def test_queue_size_reduction_with_large_volume(monkeypatch, spend_queue):
     )
     assert aggregated["user_list_transactions"]["user1"] == 200 * 0.5
     assert aggregated["key_list_transactions"]["key1"] == 300 * 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity_type", list(Litellm_EntityType))
+async def test_structured_entity_id_is_skipped_without_losing_other_updates(spend_queue, entity_type):
+    await spend_queue.add_update({"entity_type": entity_type, "entity_id": {"marker": 1}, "response_cost": 1.0})
+    await spend_queue.add_update(
+        {"entity_type": Litellm_EntityType.AGENT, "entity_id": "agent-1", "response_cost": 0.5}
+    )
+
+    transactions = await spend_queue.flush_and_get_aggregated_db_spend_update_transactions()
+
+    assert {name: value for name, value in transactions.items() if value} == {
+        "agent_list_transactions": {"agent-1": 0.5}
+    }

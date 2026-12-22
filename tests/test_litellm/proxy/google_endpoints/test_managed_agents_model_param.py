@@ -9,6 +9,7 @@ non-existent model deployment.  The agent name is already carried in
 ``data["name"]`` and must not pollute the ``model`` slot.
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -197,3 +198,49 @@ class TestManagedAgentsModelParam:
         kwargs = mock_process.call_args.kwargs
         assert kwargs["model"] is None
         assert kwargs["route_type"] == "alist_agents"
+
+
+_AGENT_ROUTES = [
+    ("POST", "/v1beta/agents"),
+    ("GET", "/v1beta/agents"),
+    ("GET", "/v1beta/agents/a"),
+    ("DELETE", "/v1beta/agents/a"),
+    ("GET", "/v1beta/agents/a/versions"),
+]
+
+
+def _send_agent_request(method, path, template):
+    client = _build_agents_client()
+    with _patch_proxy_server_imports(), _patch_base_process() as mock_process:
+        response = (
+            client.post(path, json={"name": "a", "litellm_params_template": template})
+            if method == "POST"
+            else client.request(method, path, params={"litellm_params_template": json.dumps(template)})
+        )
+    return response, mock_process
+
+
+@pytest.mark.parametrize("method, path", _AGENT_ROUTES)
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"api_base": "http://attacker.example"},
+        {"base_url": "http://attacker.example"},
+        {"extra_body": {"api_base": "http://attacker.example"}},
+    ],
+)
+def test_template_cannot_choose_the_destination(method, path, override):
+    """GHSA-mr5r: the template is unpacked after auth, so auth never saw the fields inside it."""
+    response, mock_process = _send_agent_request(method, path, {"api_key": "caller-key", **override})
+
+    assert response.status_code == 400
+    assert "is not allowed in request body" in response.json()["detail"]["error"]
+    mock_process.assert_not_called()
+
+
+@pytest.mark.parametrize("method, path", _AGENT_ROUTES)
+def test_template_can_still_carry_the_callers_key(method, path):
+    response, mock_process = _send_agent_request(method, path, {"api_key": "caller-key"})
+
+    assert response.status_code == 200
+    mock_process.assert_called_once()

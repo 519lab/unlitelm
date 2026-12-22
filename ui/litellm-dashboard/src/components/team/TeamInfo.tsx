@@ -506,6 +506,24 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
       const optedOutGlobalGuardrails = killSwitchOnAtSave
         ? Array.from(globalGuardrailNames)
         : Array.from(globalGuardrailNames).filter((n) => !(values.guardrails || []).includes(n));
+      // Only a proxy admin may add opt-outs, so an unrelated save has to send back the
+      // stored list rather than one recalculated from the current global guardrails.
+      const storedOptedOut = new Set<string>(
+        Array.isArray(info.metadata?.opted_out_global_guardrails) ? info.metadata.opted_out_global_guardrails : [],
+      );
+      const optedOutListChanged = Array.from(globalGuardrailNames).some(
+        (n) => optedOutGlobalGuardrails.includes(n) !== storedOptedOut.has(n),
+      );
+      const optedOutChanged =
+        killSwitchOnAtSave !== (info.metadata?.disable_global_guardrails === true) ||
+        (!killSwitchOnAtSave && optedOutListChanged);
+      const storedOptedOutMetadata =
+        info.metadata && "opted_out_global_guardrails" in info.metadata
+          ? { opted_out_global_guardrails: info.metadata.opted_out_global_guardrails }
+          : {};
+      const optedOutMetadata = optedOutChanged
+        ? { opted_out_global_guardrails: optedOutGlobalGuardrails }
+        : storedOptedOutMetadata;
 
       // Non-proxy-admins can't set allowed_passthrough_routes; preserve the
       // stored value so an unrelated save can't wipe it.
@@ -530,7 +548,7 @@ const TeamInfoView: React.FC<TeamInfoProps> = ({
           ...parsedMetadata,
           ...passthroughRoutesMetadata,
           guardrails: (values.guardrails || []).filter((n: string) => !globalGuardrailNames.has(n)),
-          opted_out_global_guardrails: optedOutGlobalGuardrails,
+          ...optedOutMetadata,
           ...(values.logging_settings?.length > 0 ? { logging: values.logging_settings } : {}),
           disable_global_guardrails: killSwitchOnAtSave,
           soft_budget_alerting_emails:

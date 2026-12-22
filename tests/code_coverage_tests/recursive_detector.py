@@ -34,6 +34,7 @@ IGNORE_FUNCTIONS = [
     "_read_all_bytes",  # max depth set.
     "_fix_enum_types",  # max depth set.
     "_collect_argument_paths",  # max depth set.
+    "_plain_copy",  # max depth set.
     "_split_text",  # max depth set.
     "_mask_sequence",  # max depth set.
     "_walk_payload",  # max depth set (DEFAULT_MAX_RECURSE_DEPTH_SENSITIVE_DATA_MASKER).

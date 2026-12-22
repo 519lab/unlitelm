@@ -10081,3 +10081,64 @@ async def test_patch_returns_full_team_object_not_wrapper():
     )
     assert isinstance(result, LiteLLM_TeamTable)
     assert result.team_id == _PATCH_TEAM_ID
+
+
+_TEAM_GUARDRAIL_OPT_OUTS = [
+    {"disable_global_guardrails": True},
+    {"metadata": {"disable_global_guardrails": True}},
+    {"metadata": {"opted_out_global_guardrails": ["pii"]}},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", _TEAM_GUARDRAIL_OPT_OUTS)
+async def test_new_team_blocks_non_admin_guardrail_opt_outs(mock_db_client, fields):
+    from fastapi import Request
+
+    from litellm.proxy._types import NewTeamRequest, ProxyException
+    from litellm.proxy.management_endpoints.team_endpoints import new_team
+
+    mock_db_client.db.litellm_teamtable.count = AsyncMock(return_value=0)
+    with patch(
+        "litellm.proxy.management_endpoints.team_endpoints._check_user_team_limits",
+        AsyncMock(return_value=None),
+    ):
+        with pytest.raises(ProxyException) as exc:
+            await new_team(
+                data=NewTeamRequest(team_alias="t", **fields),
+                http_request=MagicMock(spec=Request),
+                user_api_key_dict=_non_admin_auth(),
+            )
+    assert str(exc.value.code) == "403"
+    assert "global_guardrails" in str(exc.value.message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", _TEAM_GUARDRAIL_OPT_OUTS)
+@pytest.mark.parametrize("already_stored", [True, False])
+async def test_update_team_blocks_only_new_non_admin_guardrail_opt_outs(mock_db_client, fields, already_stored):
+    from fastapi import Request
+
+    from litellm.proxy._types import ProxyException, UpdateTeamRequest
+    from litellm.proxy.management_endpoints.team_endpoints import update_team
+
+    stored = {"disable_global_guardrails": True, "opted_out_global_guardrails": ["pii"]} if already_stored else {}
+    existing = MagicMock(metadata=stored, max_budget=None, soft_budget=None)
+    existing.model_dump.return_value = {"team_id": "t1"}
+    mock_db_client.db.litellm_teamtable.find_unique = AsyncMock(return_value=existing)
+    # The budget check right after the gate shows whether the request got past it.
+    with patch(
+        "litellm.proxy.management_endpoints.team_endpoints._verify_team_access",
+        AsyncMock(return_value=None),
+    ):
+        with pytest.raises(ProxyException) as exc:
+            await update_team(
+                data=UpdateTeamRequest(team_id="t1", max_budget=1.0, soft_budget=2.0, **fields),
+                http_request=MagicMock(spec=Request),
+                user_api_key_dict=_non_admin_auth(),
+            )
+    if already_stored:
+        assert "must be strictly lower than max_budget" in str(exc.value.message)
+        return
+    assert str(exc.value.code) == "403"
+    assert "global_guardrails" in str(exc.value.message)

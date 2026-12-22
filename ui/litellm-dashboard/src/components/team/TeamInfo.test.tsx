@@ -1,5 +1,6 @@
 import * as networking from "@/components/networking";
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../../tests/test-utils";
@@ -866,6 +867,66 @@ describe("TeamInfoView", () => {
           }),
         );
       });
+    });
+  });
+
+  describe("global guardrail opt-outs", () => {
+    const saveRenamedTeam = async (metadata: Record<string, unknown>, { toggleKillSwitch = false } = {}) => {
+      const user = userEvent.setup({ delay: null });
+      vi.mocked(networking.getGuardrailsList).mockResolvedValue({
+        guardrails: [
+          { guardrail_name: "always-on-1", litellm_params: { default_on: true } },
+          { guardrail_name: "always-on-2", litellm_params: { default_on: true } },
+        ],
+      });
+      vi.mocked(networking.teamInfoCall).mockResolvedValue(createMockTeamData({ models: ["gpt-4"], metadata }));
+      vi.mocked(networking.teamUpdateCall).mockResolvedValue({ data: {}, team_id: "123" } as any);
+
+      // The shared client would serve the empty guardrail list an earlier test cached
+      renderWithProviders(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamInfoView {...defaultProps} premiumUser={true} />
+        </QueryClientProvider>,
+      );
+      await user.click(await screen.findByRole("tab", { name: "Settings" }));
+      await user.click(await screen.findByRole("button", { name: /edit settings/i }));
+      fireEvent.change(await screen.findByLabelText("Team Name"), { target: { value: "Renamed Team" } });
+      if (toggleKillSwitch) {
+        await user.click(screen.getByLabelText(/disable all global guardrails/i));
+      }
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+      await waitFor(() => expect(networking.teamUpdateCall).toHaveBeenCalled());
+      const payload = vi.mocked(networking.teamUpdateCall).mock.calls[0][1] as any;
+      expect(payload.team_alias).toBe("Renamed Team");
+      return payload.metadata;
+    };
+
+    it("should not add opt-outs when an unrelated edit is saved with the kill switch on", async () => {
+      const metadata = await saveRenamedTeam({ disable_global_guardrails: true });
+
+      expect(metadata.disable_global_guardrails).toBe(true);
+      expect(metadata).not.toHaveProperty("opted_out_global_guardrails");
+    });
+
+    it.each([true, false])(
+      "should send the stored opt-outs back on an unrelated edit (kill switch %s)",
+      async (killSwitch) => {
+        const stored = ["always-on-1", "since-removed"];
+        const metadata = await saveRenamedTeam({
+          disable_global_guardrails: killSwitch,
+          opted_out_global_guardrails: stored,
+        });
+
+        expect(metadata.opted_out_global_guardrails).toEqual(stored);
+      },
+    );
+
+    it("should recalculate the opt-outs when the kill switch is changed", async () => {
+      const metadata = await saveRenamedTeam({}, { toggleKillSwitch: true });
+
+      expect(metadata.disable_global_guardrails).toBe(true);
+      expect(metadata.opted_out_global_guardrails).toEqual(["always-on-1", "always-on-2"]);
     });
   });
 

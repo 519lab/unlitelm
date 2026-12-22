@@ -1263,3 +1263,29 @@ async def test_track_cost_callback_logs_unauthenticated_pass_through_request(
         assert mock_proxy_logging.db_spend_update_writer.update_database.await_count == (
             1 if expect_spend_log else 0
         )
+
+
+@pytest.mark.asyncio
+async def test_rejected_request_cannot_put_an_object_in_a_spend_column():
+    """A 401 still writes a spend row, from a body nobody was authorized to send"""
+    from litellm.proxy.db.db_spend_update_writer import DBSpendUpdateWriter
+
+    writer = DBSpendUpdateWriter()
+    writer._insert_spend_log_to_db = AsyncMock()
+    writer._batch_database_updates = AsyncMock()
+
+    with (
+        patch("litellm.proxy.proxy_server.proxy_logging_obj", MagicMock(db_spend_update_writer=writer)),
+        patch("litellm.proxy.proxy_server.prisma_client", None),
+        patch("litellm.proxy.proxy_server.disable_spend_logs", False),
+    ):
+        await _ProxyDBLogger().async_post_call_failure_hook(
+            request_data={"model": {"marker": 1}, "metadata": {"agent_id": {"marker": 1}}},
+            original_exception=Exception("Authentication Error"),
+            user_api_key_dict=UserAPIKeyAuth(api_key="rejected-key", request_route="/chat/completions"),
+        )
+
+    for write in (writer._insert_spend_log_to_db, writer._batch_database_updates):
+        payload = write.call_args.kwargs["payload"]
+        assert payload["agent_id"] is None
+        assert payload["model"] == ""

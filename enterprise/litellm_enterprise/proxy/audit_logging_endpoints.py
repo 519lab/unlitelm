@@ -16,10 +16,23 @@ from litellm_enterprise.types.proxy.audit_logging_endpoints import (
     PaginatedAuditLogResponse,
 )
 
-from litellm.proxy._types import CommonProxyErrors, UserAPIKeyAuth
+from litellm.proxy._types import (
+    CommonProxyErrors,
+    UserAPIKeyAuth,
+    user_api_key_has_admin_view,
+)
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
 router = APIRouter()
+
+
+def _require_audit_log_access(user_api_key_dict: UserAPIKeyAuth) -> None:
+    """Audit entries span every organization, so only proxy-wide admin roles may read them."""
+    if not user_api_key_has_admin_view(user_api_key_dict):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "Only proxy admins can access audit logs."},
+        )
 
 
 def _build_json_field_or_condition(json_key: str, value: str) -> Dict[str, Any]:
@@ -84,6 +97,7 @@ async def get_audit_logs(
         description="Column to sort by (e.g. 'updated_at', 'action', 'table_name')",
     ),
     sort_order: str = Query("desc", description="Sort order ('asc' or 'desc')"),
+    user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """
     Get all audit logs with filtering and pagination.
@@ -93,6 +107,7 @@ async def get_audit_logs(
     Note: object_team_id and object_key_hash use Prisma JSON path filtering,
     which requires PostgreSQL.
     """
+    _require_audit_log_access(user_api_key_dict)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:
@@ -190,6 +205,7 @@ async def get_audit_log_by_id(
     Raises:
         HTTPException: If the audit log is not found or if there's a database connection error
     """
+    _require_audit_log_access(user_api_key_dict)
     from litellm.proxy.proxy_server import prisma_client
 
     if prisma_client is None:

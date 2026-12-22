@@ -21,18 +21,19 @@ defaults to ``True`` so a config dict (raw, not Pydantic) without an
 
 import os
 import sys
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 sys.path.insert(0, os.path.abspath("../../../.."))
 
-from litellm.proxy._types import PassThroughGenericEndpoint
+from litellm.proxy._types import PassThroughGenericEndpoint, UserAPIKeyAuth
 from litellm.proxy.auth.user_api_key_auth import (
     check_api_key_for_custom_headers_or_pass_through_endpoints,
 )
 from litellm.proxy.pass_through_endpoints.pass_through_endpoints import (
+    InitPassThroughEndpointHelpers,
     _register_pass_through_endpoint,
 )
 
@@ -134,3 +135,83 @@ async def test_runtime_check_explicit_auth_false_still_skips_validation():
     )
 
     assert isinstance(result, UserAPIKeyAuth)
+
+
+def _request(method: str) -> Request:
+    return Request(scope={"type": "http", "method": method, "path": "/fwd", "query_string": b"", "headers": []})
+
+
+async def _is_open(endpoints: list, method: str = "POST") -> bool:
+    result = await check_api_key_for_custom_headers_or_pass_through_endpoints(
+        request=_request(method), route="/fwd", pass_through_endpoints=endpoints, api_key="sk-1234"
+    )
+    return isinstance(result, UserAPIKeyAuth)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth, protected",
+    [(True, True), ("true", True), ("True", True), ("yes", True), ("on", True), (1, True)]
+    + [(False, False), ("false", False), ("no", False), (0, False), (None, True), ("ture", True)],
+)
+async def test_registration_and_request_auth_read_the_flag_the_same_way(auth, protected):
+    """GHSA-f67f: auth: "true" registered a protected route that then accepted requests without a key."""
+    endpoint = {"path": "/fwd", "target": "https://example.com", "auth": auth}
+
+    with patch.object(InitPassThroughEndpointHelpers, "add_exact_path_route") as add_route:
+        await _register_pass_through_endpoint(
+            endpoint=dict(endpoint), app=MagicMock(spec=FastAPI), premium_user=False, visited_endpoints=set()
+        )
+
+    assert add_route.call_args.kwargs["auth"] is protected
+    assert await _is_open([endpoint]) is not protected
+
+
+@pytest.mark.asyncio
+async def test_open_entry_does_not_open_a_protected_method_on_the_same_path():
+    endpoints = [
+        {"path": "/fwd", "methods": ["GET"], "auth": False},
+        {"path": "/fwd", "methods": ["POST"], "auth": True},
+    ]
+
+    assert await _is_open(endpoints, "GET") is True
+    assert await _is_open(endpoints, "POST") is False
+
+
+@pytest.mark.asyncio
+async def test_open_entry_does_not_choose_how_a_shared_path_reads_the_key():
+    result = await check_api_key_for_custom_headers_or_pass_through_endpoints(
+        request=_request("POST"),
+        route="/fwd",
+        pass_through_endpoints=[
+            {"path": "/fwd", "auth": False, "custom_auth_parser": "langfuse"},
+            {"path": "/fwd", "auth": True},
+        ],
+        api_key="sk-1234",
+    )
+
+    assert result == "sk-1234"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("auth, checked", [("true", True), (True, True), (False, False)])
+async def test_common_checks_run_for_every_protected_spelling(auth, checked, monkeypatch):
+    import litellm.proxy.proxy_server as proxy_server
+    from litellm.proxy.auth import user_api_key_auth as auth_module
+
+    monkeypatch.setattr(
+        proxy_server, "general_settings", {"pass_through_endpoints": [{"path": "/fwd", "auth": auth}]}
+    )
+    monkeypatch.setattr(proxy_server, "master_key", "sk-master")
+    monkeypatch.setattr(proxy_server, "user_custom_auth", None)
+    monkeypatch.setattr(proxy_server, "prisma_client", None)
+
+    with patch.object(auth_module, "common_checks", new_callable=AsyncMock) as common_checks:
+        await auth_module._run_centralized_common_checks(
+            user_api_key_auth_obj=UserAPIKeyAuth(api_key="sk-test", user_id="u"),
+            request=_request("POST"),
+            request_data={},
+            route="/fwd",
+        )
+
+    assert common_checks.await_count == int(checked)

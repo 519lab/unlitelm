@@ -17,7 +17,7 @@ import json
 import traceback
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Any, Dict, Final, List, Optional, Union, cast
+from typing import Any, Dict, Final, List, Optional, TypeVar, Union, cast
 
 import fastapi
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -28,18 +28,22 @@ from litellm._uuid import uuid
 from litellm.proxy._types import *
 from litellm.proxy.auth.auth_checks import get_team_object, get_user_object
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
+from litellm.proxy.common_utils.callback_utils import strip_callback_config
 from litellm.proxy.hooks.user_management_event_hooks import UserManagementEventHooks
 from litellm.proxy.management_endpoints.common_daily_activity import (
     get_daily_activity,
     get_daily_activity_aggregated,
 )
 from litellm.proxy.management_endpoints.common_utils import (
+    _check_guardrail_opt_out_caller_permission,
     _is_user_team_admin,
     _user_has_admin_view,
     require_caller_user_id_for_non_admin,
+    require_removable_by_org_admin,
     validate_finite_spend,
 )
 from litellm.proxy.management_endpoints.key_management_endpoints import (
+    _check_key_config_caller_permission,
     _check_permissions_caller_permission,
     generate_key_helper_fn,
     prepare_metadata_fields,
@@ -450,6 +454,9 @@ async def new_user(
             data=data,
             user_api_key_dict=user_api_key_dict,
         )
+        if data.auto_create_key:
+            _check_key_config_caller_permission(data.config, None, user_api_key_dict)
+            _check_guardrail_opt_out_caller_permission(data.metadata, user_api_key_dict)
 
         data_json = data.json()  # type: ignore
         data_json = _update_internal_new_user_params(data_json, data)
@@ -710,6 +717,17 @@ def _redact_scim_enterprise_metadata(
     return {k: v for k, v in metadata.items() if k not in _SCIM_DIRECTORY_METADATA_KEYS}
 
 
+_TeamRow = TypeVar("_TeamRow", bound=BaseModel)
+
+
+def _without_callback_config(team: _TeamRow) -> _TeamRow:
+    """Any team member can read /user/info, so it must not carry the team's callback credentials."""
+    metadata = getattr(team, "metadata", None)
+    if not isinstance(metadata, dict):
+        return team
+    return team.model_copy(update={"metadata": strip_callback_config(metadata)})
+
+
 def _build_user_info_response(
     user_id: Optional[str],
     user_info: Optional[Any],
@@ -734,7 +752,7 @@ def _build_user_info_response(
         user_id=user_id,
         user_info=_user_info,
         keys=returned_keys,
-        teams=team_list,
+        teams=[_without_callback_config(team) for team in team_list],
     )
 
 
@@ -817,6 +835,22 @@ async def user_info(
         raise handle_exception_on_proxy(e)
 
 
+async def _target_in_caller_admin_org(
+    prisma_client: "PrismaClient",
+    caller_user_id: str,
+    target_user_id: str,
+) -> bool:
+    memberships = OrganizationMembershipRepository(prisma_client).table
+    admin_memberships = await memberships.find_many(
+        where={"user_id": caller_user_id, "user_role": LitellmUserRoles.ORG_ADMIN.value}
+    )
+    if not admin_memberships:
+        return False
+    admin_org_ids = frozenset(membership.organization_id for membership in admin_memberships)
+    target_memberships = await memberships.find_many(where={"user_id": target_user_id})
+    return any(membership.organization_id in admin_org_ids for membership in target_memberships)
+
+
 async def _check_user_info_v2_access(
     user_api_key_dict: UserAPIKeyAuth,
     target_user_id: str,
@@ -830,7 +864,8 @@ async def _check_user_info_v2_access(
     Access rules:
     1. Proxy admins / proxy admin viewers can access any user
     2. User can access their own info
-    3. Team admins can access info of users in their teams
+    3. Team admins can access info of users in their teams, listing only the teams the caller also belongs to
+       unless the caller is also an org admin of one of the user's organizations
 
     Raises on unexpected DB errors so they surface as 500s, not silent 404s.
     """
@@ -870,7 +905,14 @@ async def _check_user_info_v2_access(
                 if _is_user_team_admin(user_api_key_dict=user_api_key_dict, team_obj=team_obj):
                     # Check if target user is in this team
                     if team.team_id in (target_user.teams or []):
-                        return target_user
+                        if await _target_in_caller_admin_org(
+                            prisma_client=prisma_client,
+                            caller_user_id=user_api_key_dict.user_id,
+                            target_user_id=target_user_id,
+                        ):
+                            return target_user
+                        shared_teams = [team_id for team_id in target_user.teams if team_id in caller_user.teams]
+                        return LiteLLM_UserTable(**{**target_user.model_dump(), "teams": shared_teams})
 
     return None
 
@@ -895,7 +937,7 @@ async def user_info_v2(
 
     Access control:
     - Proxy admins can query any user
-    - Team admins can query users within their teams
+    - Team admins can query users within their teams; the response lists only the teams they share
     - Internal users can only query themselves (omit user_id or pass own)
     - Returns 404 for non-existent users or unauthorized access
 
@@ -1025,7 +1067,7 @@ async def _get_user_info_for_proxy_admin(user_api_key_dict: UserAPIKeyAuth):
         user_id=admin_user_id,
         user_info=admin_user_info,
         keys=returned_keys,
-        teams=_teams_in_db,
+        teams=[_without_callback_config(team) for team in _teams_in_db],
     )
 
 
@@ -2135,7 +2177,8 @@ async def delete_user(
                 continue
             target_org_ids_by_user.setdefault(m.user_id, set()).add(m.organization_id)
 
-    # check that all teams passed exist
+    # Validate every target before writing anything, so a refused call changes nothing
+    user_rows = []
     for user_id in data.user_ids:
         user_row = await UserRepository(prisma_client).table.find_unique(where={"user_id": user_id})
 
@@ -2161,7 +2204,11 @@ async def delete_user(
                         )
                     },
                 )
+            require_removable_by_org_admin(user_id=user_id, target_role=user_row.user_role)
 
+        user_rows.append(user_row)
+
+    for user_row in user_rows:
         # Enterprise Feature - Audit Logging. Enable with litellm.store_audit_logs = True
         # we do this after the first for loop, since first for loop is for validation. we only want this inserted after validation passes
         if litellm.store_audit_logs is True:
@@ -2180,7 +2227,7 @@ async def delete_user(
                         ),
                         changed_by_api_key=user_api_key_dict.api_key,
                         table_name=LitellmTableNames.USER_TABLE_NAME,
-                        object_id=user_id,
+                        object_id=user_row.user_id,
                         action="deleted",
                         updated_values="{}",
                         before_value=_user_row,

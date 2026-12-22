@@ -65,6 +65,11 @@ from litellm.proxy.auth.auth_utils import (
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler
 from litellm.proxy.auth.oauth2_check import Oauth2Handler
 from litellm.proxy.auth.oauth2_proxy_hook import handle_oauth2_proxy_request
+from litellm.proxy.auth.pass_through_auth import (
+    pass_through_auth_enabled,
+    pass_through_request_is_open,
+    pass_through_serving_entries,
+)
 from litellm.proxy.auth.auth_method import AuthMethod
 from litellm.proxy.auth.network import TrustedProxyConfig, resolve_network_context
 from litellm.proxy.auth.resolvers import CredentialRef, Principal
@@ -605,14 +610,13 @@ def get_api_key(
         passed_in_key = google_auth_key
         api_key = google_auth_key
     elif pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if endpoint.get("path", "") == route:
-                headers: Optional[dict] = endpoint.get("headers", None)
-                if headers is not None:
-                    header_key: str = headers.get("litellm_user_api_key", "")
-                    if request.headers.get(header_key) is not None:
-                        api_key = request.headers.get(header_key) or ""
-                        passed_in_key = api_key
+        for endpoint in pass_through_serving_entries(pass_through_endpoints, route, request):
+            headers: dict | None = endpoint.get("headers", None)
+            if headers is not None:
+                header_key: str = headers.get("litellm_user_api_key", "")
+                if request.headers.get(header_key) is not None:
+                    api_key = request.headers.get(header_key) or ""
+                    passed_in_key = api_key
     return api_key, passed_in_key
 
 
@@ -633,35 +637,36 @@ async def check_api_key_for_custom_headers_or_pass_through_endpoints(
         if request.headers.get("litellm_user_api_key") is not None:
             api_key = request.headers.get("litellm_user_api_key") or ""
     if pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if isinstance(endpoint, dict) and endpoint.get("path", "") == route:
-                ## IF AUTH DISABLED
-                # Default to True: a config dict with no ``auth`` key
-                # otherwise produced an unauthenticated forwarder. The
-                # Pydantic ``PassThroughGenericEndpoint.auth`` default
-                # is also True, but raw config dicts skip that path —
-                # so this runtime check has to default to True too.
-                if endpoint.get("auth", True) is not True:
-                    return UserAPIKeyAuth()
-                ## IF AUTH ENABLED
-                ### IF CUSTOM PARSER REQUIRED
-                if endpoint.get("custom_auth_parser") is not None and endpoint.get("custom_auth_parser") == "langfuse":
-                    # langfuse returns {'Authorization': 'Basic <base64(username:password)>'}
-                    # check the langfuse public key if it contains the litellm api key
-                    import base64
+        ## IF AUTH DISABLED
+        # Default to True: a config dict with no ``auth`` key
+        # otherwise produced an unauthenticated forwarder. The
+        # Pydantic ``PassThroughGenericEndpoint.auth`` default
+        # is also True, but raw config dicts skip that path —
+        # so this runtime check has to default to True too.
+        if pass_through_request_is_open(pass_through_endpoints, route, request, default_auth=True):
+            return UserAPIKeyAuth()
+        for endpoint in pass_through_serving_entries(pass_through_endpoints, route, request):
+            if not pass_through_auth_enabled(endpoint, default=True):
+                continue
+            ## IF AUTH ENABLED
+            ### IF CUSTOM PARSER REQUIRED
+            if endpoint.get("custom_auth_parser") is not None and endpoint.get("custom_auth_parser") == "langfuse":
+                # langfuse returns {'Authorization': 'Basic <base64(username:password)>'}
+                # check the langfuse public key if it contains the litellm api key
+                import base64
 
-                    api_key = api_key.replace("Basic ", "").strip()
-                    decoded_bytes = base64.b64decode(api_key)
-                    decoded_str = decoded_bytes.decode("utf-8")
-                    api_key = decoded_str.split(":")[0]
-                else:
-                    headers = endpoint.get("headers", None)
-                    if headers is not None:
-                        header_key = headers.get("litellm_user_api_key", "")
-                        if (
-                            isinstance(request.headers, dict) and request.headers.get(key=header_key) is not None  # type: ignore
-                        ):
-                            api_key = request.headers.get(key=header_key)  # type: ignore
+                api_key = api_key.replace("Basic ", "").strip()
+                decoded_bytes = base64.b64decode(api_key)
+                decoded_str = decoded_bytes.decode("utf-8")
+                api_key = decoded_str.split(":")[0]
+            else:
+                headers = endpoint.get("headers", None)
+                if headers is not None:
+                    header_key = headers.get("litellm_user_api_key", "")
+                    if (
+                        isinstance(request.headers, dict) and request.headers.get(key=header_key) is not None  # type: ignore
+                    ):
+                        api_key = request.headers.get(key=header_key)  # type: ignore
     return api_key
 
 
@@ -1113,31 +1118,25 @@ async def _user_api_key_auth_builder(
                     request=request, api_key=api_key, user_custom_auth=user_custom_auth
                 )
             if response is not None and isinstance(response, UserAPIKeyAuth):
-                validated = UserAPIKeyAuth.model_validate(response)
-                if getattr(litellm, "enable_post_custom_auth_checks", False):
-                    validated = await _run_post_custom_auth_checks(
-                        valid_token=validated,
-                        request=request,
-                        request_data=request_data,
-                        route=route,
-                        parent_otel_span=parent_otel_span,
-                    )
-                return validated
-            elif response is not None and isinstance(response, str):
-                api_key = response
-                custom_auth_api_key = True
-        elif user_custom_auth is not None:
-            response = await user_custom_auth(request=request, api_key=api_key)  # type: ignore
-            validated = UserAPIKeyAuth.model_validate(response)
-            if getattr(litellm, "enable_post_custom_auth_checks", False):
-                validated = await _run_post_custom_auth_checks(
-                    valid_token=validated,
+                return await _apply_custom_auth_checks(
+                    valid_token=UserAPIKeyAuth.model_validate(response),
                     request=request,
                     request_data=request_data,
                     route=route,
                     parent_otel_span=parent_otel_span,
                 )
-            return validated
+            elif response is not None and isinstance(response, str):
+                api_key = response
+                custom_auth_api_key = True
+        elif user_custom_auth is not None:
+            response = await user_custom_auth(request=request, api_key=api_key)  # type: ignore
+            return await _apply_custom_auth_checks(
+                valid_token=UserAPIKeyAuth.model_validate(response),
+                request=request,
+                request_data=request_data,
+                route=route,
+                parent_otel_span=parent_otel_span,
+            )
 
         ### LITELLM-DEFINED AUTH FUNCTION ###
         #### IF JWT ####
@@ -2136,10 +2135,10 @@ async def _run_centralized_common_checks(
     # admin-only. The "auth" flag on the endpoint config is the
     # contract; honor it.
     pass_through_endpoints = general_settings.get("pass_through_endpoints", None)
-    if pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if isinstance(endpoint, dict) and endpoint.get("path", "") == route and endpoint.get("auth") is not True:
-                return
+    if pass_through_endpoints is not None and pass_through_request_is_open(
+        pass_through_endpoints, route, request, default_auth=False
+    ):
+        return
 
     # No-auth dev mode: master_key unset AND no JWT/OAuth2 auth
     # configured. The builder returns an INTERNAL_USER token for any
@@ -2777,15 +2776,7 @@ async def _enforce_key_and_fallback_model_access(
     Key-level model allowlist and client fallbacks (same as standard auth).
     Not included in common_checks — common_checks enforces team/user/project model access only.
     """
-    config = valid_token.config
-
-    if config != {}:
-        model_list = config.get("model_list", [])
-        new_model_list = model_list
-        verbose_proxy_logger.debug(f"\n new llm router model list {new_model_list}")
-    elif isinstance(valid_token.models, list) and "all-team-models" in valid_token.models:
-        pass
-    else:
+    if not (isinstance(valid_token.models, list) and "all-team-models" in valid_token.models):
         model = _get_model_from_request_context(
             request_data=request_data,
             route=route,
@@ -2829,6 +2820,42 @@ def _fallback_target_model_name(target: object) -> str | None:
         if isinstance(model, str):
             return model
     return None
+
+
+async def _apply_custom_auth_checks(
+    valid_token: UserAPIKeyAuth,
+    request: Request,
+    request_data: dict,
+    route: str,
+    parent_otel_span: Span | None,
+) -> UserAPIKeyAuth:
+    """
+    Checks for a token returned by custom auth, which skips the standard key checks.
+
+    common_checks does not cover the key's own model list, so with
+    ``custom_auth_run_common_checks`` it is enforced here even when the
+    optional post-custom-auth checks are off.
+    """
+    from litellm.proxy.proxy_server import general_settings, llm_model_list, llm_router
+
+    if getattr(litellm, "enable_post_custom_auth_checks", False):
+        return await _run_post_custom_auth_checks(
+            valid_token=valid_token,
+            request=request,
+            request_data=request_data,
+            route=route,
+            parent_otel_span=parent_otel_span,
+        )
+    if general_settings.get("custom_auth_run_common_checks", False):
+        await _enforce_key_and_fallback_model_access(
+            valid_token=valid_token,
+            request_data=request_data,
+            route=route,
+            request=request,
+            llm_model_list=llm_model_list,
+            llm_router=llm_router,
+        )
+    return valid_token
 
 
 async def _run_post_custom_auth_checks(

@@ -235,7 +235,7 @@ async def test_update_database_skips_tool_usage_when_spend_logs_disabled():
 @pytest.mark.asyncio
 async def test_update_daily_spend_with_null_entity_id():
     """
-    Test that table.upsert is called even when entity_id is null
+    Test that a row with a null entity_id is written as unassigned, since Prisma refuses null in a unique key
 
     Ensures 'global view' has all daily spend transactions
     """
@@ -278,12 +278,12 @@ async def test_update_daily_spend_with_null_entity_id():
     # Verify that table.upsert was called
     mock_table.upsert.assert_called_once()
 
-    # Verify the where clause contains null entity_id
+    # Verify the where clause holds an empty entity_id
     call_args = mock_table.upsert.call_args[1]
     where_clause = call_args["where"][
         "user_id_date_api_key_model_custom_llm_provider_mcp_namespaced_tool_name_endpoint"
     ]
-    assert where_clause["user_id"] is None
+    assert where_clause["user_id"] == ""
     assert where_clause["date"] == "2024-01-01"
     assert where_clause["api_key"] == "test-api-key"
     assert where_clause["model"] == "gpt-4"
@@ -291,9 +291,9 @@ async def test_update_daily_spend_with_null_entity_id():
     assert where_clause["mcp_namespaced_tool_name"] == ""
     assert where_clause["endpoint"] == ""
 
-    # Verify the create data contains null entity_id
+    # Verify the create data holds an empty entity_id
     create_data = call_args["data"]["create"]
-    assert create_data["user_id"] is None
+    assert create_data["user_id"] == ""
     assert create_data["date"] == "2024-01-01"
     assert create_data["api_key"] == "test-api-key"
     assert create_data["model"] == "gpt-4"
@@ -2274,3 +2274,157 @@ async def test_insert_spend_log_no_flush_for_non_responses_call_type():
         await writer._insert_spend_log_to_db(payload=payload, prisma_client=mock_prisma)
 
     mock_flush.assert_not_called()
+
+
+SPEND_TABLE_COLUMNS = {
+    "litellm_dailyuserspend": "user_id",
+    "litellm_dailyteamspend": "team_id",
+    "litellm_dailyorganizationspend": "organization_id",
+    "litellm_dailyenduserspend": "end_user_id",
+    "litellm_dailyagentspend": "agent_id",
+    "litellm_dailytagspend": "tag",
+}
+
+
+def _spend_prisma():
+    prisma = MagicMock()
+    prisma._spend_log_transactions_lock = asyncio.Lock()
+    prisma.spend_log_transactions = []
+    prisma._tool_usage_transactions_lock = asyncio.Lock()
+    prisma.tool_usage_transactions = []
+    prisma.get_request_status = MagicMock(return_value="success")
+    batcher = MagicMock()
+    prisma.db.batch_.return_value.__aenter__.return_value = batcher
+    transaction = MagicMock()
+    transaction.batch_.return_value.__aenter__.return_value = batcher
+    prisma.db.tx.return_value.__aenter__.return_value = transaction
+    return prisma, batcher
+
+
+def _daily_upserts(batcher, table):
+    return [upsert.kwargs for upsert in getattr(batcher, table).upsert.call_args_list]
+
+
+def _non_scalar_columns(upsert):
+    """Compound key, create and update columns that hold structure, or a null key, instead of a value"""
+    (key_columns,) = upsert["where"].values()
+    updates = {
+        name: value["increment"] if isinstance(value, dict) and value.keys() == {"increment"} else value
+        for name, value in upsert["data"]["update"].items()
+    }
+    return [
+        *((name, value) for name, value in key_columns.items() if value is None),
+        *(
+            (name, value)
+            for columns in (key_columns, upsert["data"]["create"], updates)
+            for name, value in columns.items()
+            if isinstance(value, (dict, list))
+        ),
+    ]
+
+
+async def _record_and_flush(writer, prisma, kwargs, response):
+    with (
+        patch("litellm.proxy.proxy_server.disable_spend_logs", False),
+        patch("litellm.proxy.proxy_server.prisma_client", prisma),
+        patch("litellm.proxy.proxy_server.litellm_proxy_budget_name", "test-budget"),
+        patch("litellm.proxy.db.tool_registry_writer.batch_upsert_tools", new_callable=AsyncMock) as upsert_tools,
+    ):
+        await writer.update_database(
+            token="test-token",
+            user_id="test-user",
+            end_user_id="test-end-user",
+            team_id="test-team",
+            org_id="test-org",
+            kwargs=kwargs,
+            completion_response=response,
+            start_time=datetime.now(timezone.utc),
+            end_time=datetime.now(timezone.utc),
+            response_cost=0.1,
+        )
+        await asyncio.gather(*(task for task in asyncio.all_tasks() if task is not asyncio.current_task()))
+        flush_args = {"prisma_client": prisma, "n_retry_times": 0, "proxy_logging_obj": AsyncMock(call_details={})}
+        await writer._commit_spend_updates_to_db_without_redis_buffer(**flush_args)
+        await writer._commit_daily_tag_spend_to_db(**flush_args)
+    return upsert_tools
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [None, Exception("rejected")], ids=["completed", "failed"])
+async def test_request_objects_never_reach_a_spend_write_as_structure(response):
+    marker = {"marker": 1}
+    writer = DBSpendUpdateWriter()
+    prisma, batcher = _spend_prisma()
+
+    upsert_tools = await _record_and_flush(
+        writer,
+        prisma,
+        kwargs={
+            "model": marker,
+            "custom_llm_provider": marker,
+            "tools": [{"function": {"name": marker}}, {"function": {"name": "get_weather"}}],
+            "litellm_params": {
+                "api_base": marker,
+                "metadata": {
+                    "agent_id": marker,
+                    "model_group": marker,
+                    "model_info": {"id": marker},
+                    "user_agent": marker,
+                    "tags": [marker, None, "prod"],
+                    "user_api_key": "test-token",
+                    "user_api_key_user_id": "test-user",
+                    "user_api_key_end_user_id": "test-end-user",
+                },
+            },
+        },
+        response=response,
+    )
+
+    (row,) = prisma.spend_log_transactions
+    assert row["model"] == ""
+    assert row["agent_id"] is None
+    assert [name for name, value in row.items() if isinstance(value, (dict, list))] == []
+
+    upserts = {table: _daily_upserts(batcher, table) for table in SPEND_TABLE_COLUMNS}
+    assert upserts.pop("litellm_dailyagentspend") == []
+    for table, table_upserts in upserts.items():
+        assert len(table_upserts) == 1, table
+        assert _non_scalar_columns(table_upserts[0]) == [], table
+    assert upserts["litellm_dailytagspend"][0]["data"]["create"]["tag"] == "prod"
+    batcher.litellm_agentstable.update_many.assert_not_called()
+
+    (tool,) = upsert_tools.call_args.kwargs["items"]
+    assert (tool["tool_name"], tool["user_agent"]) == ("get_weather", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table, entity_id_field", SPEND_TABLE_COLUMNS.items())
+async def test_daily_rows_replayed_from_redis_are_checked_before_the_write(table, entity_id_field):
+    prisma, batcher = _spend_prisma()
+    good = {**_daily_txn(), entity_id_field: "entity-1"}
+    replayed = json.loads(
+        json.dumps(
+            {
+                "structured-entity": {**good, entity_id_field: {"marker": 1}},
+                "structured-model": {**good, "model": {"marker": 1}, "model_group": ["marker"]},
+                "null-entity": {**good, entity_id_field: None},
+                "good": good,
+            }
+        )
+    )
+
+    await DBSpendUpdateWriter._update_daily_spend(
+        n_retry_times=0,
+        prisma_client=prisma,
+        proxy_logging_obj=MagicMock(),
+        daily_spend_transactions=replayed,
+        entity_type="user",
+        entity_id_field=entity_id_field,
+        table_name=table,
+        unique_constraint_name="unique_key",
+    )
+
+    upserts = _daily_upserts(batcher, table)
+    written = [(upsert["data"]["create"][entity_id_field], upsert["data"]["create"]["model"]) for upsert in upserts]
+    assert written == [("", "gpt-4"), ("entity-1", ""), ("entity-1", "gpt-4")]
+    assert [_non_scalar_columns(upsert) for upsert in upserts] == [[], [], []]

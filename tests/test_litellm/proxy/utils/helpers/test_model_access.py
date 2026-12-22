@@ -1,11 +1,11 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 
 import litellm
-from litellm import ModelResponse
-from litellm.proxy._types import UserAPIKeyAuth
+from litellm import ModelResponse, Router
+from litellm.proxy._types import LiteLLM_UserTable, UserAPIKeyAuth
 from litellm.proxy.utils import (
     create_model_info_response,
     get_available_models_for_user,
@@ -404,3 +404,63 @@ async def test_get_available_models_for_user_error_path_complete_list_raises(
             general_settings={},
             user_model=None,
         )
+
+
+async def _list_models(owner, *, prisma=None, **key_fields):
+    if prisma is None:
+        prisma = MagicMock()
+        prisma.db.litellm_usertable.find_unique = AsyncMock(return_value=owner)
+    return await get_available_models_for_user(
+        user_api_key_dict=UserAPIKeyAuth(**{"api_key": "sk-test-key", "user_id": "owner", **key_fields}),
+        llm_router=Router(
+            model_list=[
+                {"model_name": name, "litellm_params": {"model": f"openai/{name}", "api_key": "x"}}
+                for name in ("small-model", "large-model", "secret-model")
+            ]
+        ),
+        general_settings={},
+        user_model=None,
+        prisma_client=prisma,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "owner_models, expected",
+    [
+        (["small-model"], ["small-model"]),
+        (["small-model", "large-model"], ["small-model", "large-model"]),
+        (["no-default-models"], []),
+        ([], ["small-model", "large-model", "secret-model"]),
+    ],
+)
+async def test_personal_key_without_models_lists_only_what_its_owner_may_call(owner_models, expected):
+    owner = LiteLLM_UserTable(user_id="owner", models=owner_models)
+
+    assert sorted(await _list_models(owner)) == sorted(expected)
+
+
+@pytest.mark.asyncio
+async def test_personal_key_listing_when_owner_row_is_missing_or_unreadable():
+    prisma = MagicMock()
+    prisma.db.litellm_usertable.find_unique = AsyncMock(side_effect=RuntimeError("db down"))
+
+    assert await _list_models(None, prisma=prisma) == []
+    assert len(await _list_models(None)) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key_fields, expected",
+    [
+        ({"models": ["large-model"]}, ["large-model"]),
+        ({"team_id": "team-1", "team_models": ["secret-model"]}, ["secret-model"]),
+        ({"team_id": "team-1"}, ["small-model", "large-model", "secret-model"]),
+        ({"user_role": "proxy_admin"}, ["small-model", "large-model", "secret-model"]),
+        ({"user_role": "proxy_admin_viewer"}, ["small-model", "large-model", "secret-model"]),
+    ],
+)
+async def test_owner_model_filter_leaves_other_keys_unchanged(key_fields, expected):
+    owner = LiteLLM_UserTable(user_id="owner", models=["small-model"])
+
+    assert sorted(await _list_models(owner, **key_fields)) == sorted(expected)
