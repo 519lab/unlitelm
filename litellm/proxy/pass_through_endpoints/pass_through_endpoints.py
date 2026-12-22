@@ -7,7 +7,7 @@ import traceback
 from base64 import b64encode
 from datetime import datetime
 from itertools import groupby
-from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional, Tuple, Union, cast
+from typing import Any, AsyncGenerator, Dict, Iterator, List, Mapping, Optional, Tuple, Union, cast
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -56,6 +56,7 @@ from litellm.proxy._types import (
     ProxyException,
     UserAPIKeyAuth,
 )
+from litellm.proxy.auth.pass_through_auth import pass_through_auth_enabled
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_request_processing import ProxyBaseLLMRequestProcessing
 from litellm.proxy.common_utils.http_parsing_utils import (
@@ -2675,6 +2676,11 @@ class InitPassThroughEndpointHelpers:
     @staticmethod
     def get_registered_pass_through_route(route: str, method: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get passthrough params for a given route and optionally filter by HTTP method"""
+        return next(InitPassThroughEndpointHelpers.registered_pass_through_routes(route=route, method=method), None)
+
+    @staticmethod
+    def registered_pass_through_routes(route: str, method: str | None = None) -> Iterator[Dict[str, Any]]:
+        """Every registered entry matching a route and optional HTTP method, in registration order"""
         comparison_route = InitPassThroughEndpointHelpers._route_for_registry_lookup(route)
         for key in _registered_pass_through_routes.keys():
             parts = key.split(":", 3)  # Split into [endpoint_id, type, path, methods?]
@@ -2700,10 +2706,8 @@ class InitPassThroughEndpointHelpers:
 
                 # If path matches and method filter is provided, check if method is allowed
                 if path_matches:
-                    if method is None or not route_methods or method in route_methods:
-                        return _registered_pass_through_routes[key]
-
-        return None
+                    if method is None or not route_methods or method.upper() in {str(m).upper() for m in route_methods}:
+                        yield _registered_pass_through_routes[key]
 
 
 def _get_combined_pass_through_endpoints(
@@ -2740,9 +2744,8 @@ async def _register_pass_through_endpoint(
     forward_headers = endpoint_data.get("forward_headers")
     merge_query_params = endpoint_data.get("merge_query_params")
     default_query_params = endpoint_data.get("default_query_params")
-    auth = endpoint_data.get("auth")
     dependencies = None
-    auth_enforced = auth is not None and str(auth).lower() == "true"
+    auth_enforced = pass_through_auth_enabled(endpoint_data, default=False)
 
     if auth_enforced:
         # Authentication on a pass-through endpoint used to be enterprise-only.
@@ -2785,7 +2788,7 @@ async def _register_pass_through_endpoint(
     visited_endpoints.add(f"{endpoint_id}:exact:{path}:{methods_str}")
 
     if endpoint_data.get("include_subpath", False) is True:
-        if auth is not None and str(auth).lower() == "true":
+        if auth_enforced:
             wildcard_path = path.rstrip("/") + "/*"
             if wildcard_path not in LiteLLMRoutes.openai_routes.value:
                 LiteLLMRoutes.openai_routes.value.append(wildcard_path)
