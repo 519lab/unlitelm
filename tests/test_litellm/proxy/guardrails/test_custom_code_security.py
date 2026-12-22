@@ -11,6 +11,7 @@ from litellm.llms.openai.chat.guardrail_translation.handler import OpenAIChatCom
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.guardrails.guardrail_hooks.custom_code.custom_code_guardrail import (
     CustomCodeCompilationError,
+    CustomCodeExecutionError,
     CustomCodeGuardrail,
 )
 from litellm.proxy.guardrails.guardrail_hooks.custom_code.plain_data import plain_copy, write_back_items
@@ -360,6 +361,18 @@ def test_write_back_items_makes_the_same_list_match_the_edit(after):
     write_back_items(original, [{"role": "user", "content": "a"}], after)
 
     assert original == after
+
+
+@pytest.mark.asyncio
+async def test_data_nested_too_deeply_to_copy_is_an_error_not_a_pass():
+    nested: dict = {}
+    for _ in range(5000):
+        nested = {"a": nested}
+
+    with pytest.raises(CustomCodeExecutionError, match="nested more than"):
+        await _compile("def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n").apply_guardrail(
+            inputs={"texts": ["hi"]}, request_data={"metadata": nested}, input_type="request"
+        )
 
 
 def test_plain_copy_keeps_positions_and_drops_everything_that_is_not_data():

@@ -12,6 +12,8 @@ from typing import Final
 
 from pydantic import BaseModel
 
+from litellm.constants import DEFAULT_MAX_RECURSE_DEPTH
+
 
 class _Omitted:
     __slots__ = ()
@@ -21,36 +23,38 @@ _OMITTED: Final = _Omitted()
 
 
 def _plain_scalar(value: object) -> object:
-    if isinstance(value, Enum):
-        member: Final[object] = value.value
-        return _OMITTED if isinstance(member, Enum) else _plain_scalar(member)
-    if value is None or isinstance(value, bool):
-        return value
+    raw: Final[object] = value.value if isinstance(value, Enum) else value
+    if raw is None or isinstance(raw, bool):
+        return raw
     # The unbound base-class calls turn a subclass instance into the exact builtin.
-    if isinstance(value, str):
-        return str.__str__(value)
-    if isinstance(value, int):
-        return int.__int__(value)
-    if isinstance(value, float):
-        return float.__float__(value)
-    if type(value) is datetime:
-        return value if value.tzinfo is None else value.astimezone(timezone.utc)
+    if isinstance(raw, str):
+        return str.__str__(raw)
+    if isinstance(raw, int):
+        return int.__int__(raw)
+    if isinstance(raw, float):
+        return float.__float__(raw)
+    if type(raw) is datetime:
+        return raw if raw.tzinfo is None else raw.astimezone(timezone.utc)
     return _OMITTED
 
 
-def _copy(value: object, *, dump_models: bool, parents: frozenset[int]) -> object:
+def _plain_copy(value: object, *, dump_models: bool, parents: frozenset[int]) -> object:
     if id(value) in parents:
         return _OMITTED
+    if len(parents) > DEFAULT_MAX_RECURSE_DEPTH:
+        # Raising blocks the request; leaving the value out would hide it from the guardrail
+        raise ValueError(f"guardrail data is nested more than {DEFAULT_MAX_RECURSE_DEPTH} levels deep")
     inside: Final = parents | {id(value)}
     if isinstance(value, BaseModel):
-        return _copy(value.model_dump(), dump_models=dump_models, parents=inside) if dump_models else _OMITTED
+        return _plain_copy(value.model_dump(), dump_models=dump_models, parents=inside) if dump_models else _OMITTED
     if isinstance(value, Mapping):
         pairs: Final = (
-            (_plain_scalar(key), _copy(item, dump_models=dump_models, parents=inside)) for key, item in value.items()
+            (_plain_scalar(key), _plain_copy(item, dump_models=dump_models, parents=inside))
+            for key, item in value.items()
         )
         return {key: item for key, item in pairs if key is not _OMITTED and item is not _OMITTED}
     if isinstance(value, (list, tuple)):
-        items: Final = (_copy(item, dump_models=dump_models, parents=inside) for item in value)
+        items: Final = (_plain_copy(item, dump_models=dump_models, parents=inside) for item in value)
         return [None if item is _OMITTED else item for item in items]
     return _plain_scalar(value)
 
@@ -63,12 +67,12 @@ def plain_copy(value: object, *, dump_models: bool = False) -> object:
     count as anything else unless ``dump_models`` is set, because a dump can expose fields the caller never meant
     to share.
     """
-    copied: Final = _copy(value, dump_models=dump_models, parents=frozenset())
+    copied: Final = _plain_copy(value, dump_models=dump_models, parents=frozenset())
     return None if copied is _OMITTED else copied
 
 
 def plain_fields(fields: Mapping[str, object], *, dump_models: bool = False) -> Mapping[str, object]:
-    copied: Final = _copy(fields, dump_models=dump_models, parents=frozenset())
+    copied: Final = _plain_copy(fields, dump_models=dump_models, parents=frozenset())
     return copied if isinstance(copied, dict) else {}
 
 
