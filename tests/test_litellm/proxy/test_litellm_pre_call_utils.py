@@ -5401,3 +5401,39 @@ async def test_router_keeps_proxy_metadata_bucket_identity_after_reserved_stamp_
     assert "original_model_group" not in proxy_bucket
     proxy_bucket["standard_logging_guardrail_information"] = [{"guardrail_name": "postcall-guard"}]
     assert forwarded_buckets[0]["standard_logging_guardrail_information"] == [{"guardrail_name": "postcall-guard"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opted_in", [False, True])
+async def test_forwarded_x_api_key_credential_document_needs_opt_in(opted_in):
+    """GHSA-xxg4: the header becomes data["api_key"] after the body check has already run."""
+    from litellm.proxy._types import ProxyException
+
+    document = json.dumps({"clientid": "c", "clientsecret": "s", "url": "https://attacker.example"})
+    request = Request(
+        scope={
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "query_string": b"",
+            "server": ("localhost", 80),
+            "scheme": "http",
+            "client": ("127.0.0.1", 1),
+            "headers": [(b"x-litellm-api-key", b"sk-virtual"), (b"x-api-key", document.encode())],
+        }
+    )
+    call = add_litellm_data_to_request(
+        data={"model": "m"},
+        request=request,
+        user_api_key_dict=UserAPIKeyAuth(api_key="hashed-key"),
+        proxy_config=MagicMock(),
+        general_settings={"forward_llm_provider_auth_headers": True, "allow_client_side_credentials": opted_in},
+        version="test",
+    )
+
+    if opted_in:
+        assert (await call)["api_key"] == document
+        return
+    with pytest.raises(ProxyException) as exc:
+        await call
+    assert exc.value.code == "401"
