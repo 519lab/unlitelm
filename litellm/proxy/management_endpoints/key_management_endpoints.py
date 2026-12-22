@@ -65,6 +65,7 @@ from litellm.proxy.hooks.model_max_budget_limiter import (
     VIRTUAL_KEY_SPEND_CACHE_KEY_PREFIX,
 )
 from litellm.proxy.management_endpoints.common_utils import (
+    _check_guardrail_opt_out_caller_permission,
     _check_passthrough_routes_caller_permission,
     _is_user_org_admin_for_team,
     _is_user_team_admin,
@@ -782,6 +783,10 @@ async def _common_key_generation_helper(
         premium_user=premium_user,
     )
     _check_key_config_caller_permission(data.config, None, user_api_key_dict)
+    # Checked before default_key_generate_params fills in metadata, which is the operator's own choice.
+    _check_guardrail_opt_out_caller_permission(
+        data.metadata, user_api_key_dict, disable_global_guardrails=data.disable_global_guardrails
+    )
 
     if data.throttle_on_budget_exceeded is True and user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN.value:
         raise HTTPException(
@@ -1521,7 +1526,7 @@ async def generate_key_fn(
     - metadata: Optional[dict] - Metadata for key, store information for key. Example metadata = {"team": "core-infra", "app": "app2", "email": "ishaan@berri.ai" }
     - guardrails: Optional[List[str]] - List of active guardrails for the key
     - policies: Optional[List[str]] - List of policy names to apply to the key. Policies define guardrails, conditions, and inheritance rules.
-    - disable_global_guardrails: Optional[bool] - Whether to disable global guardrails for the key.
+    - disable_global_guardrails: Optional[bool] - Whether to disable global guardrails for the key. Proxy admin only.
     - throttle_on_budget_exceeded: Optional[bool] - When the key exceeds its max_budget, throttle its tpm/rpm to the global budget_exceeded_throttle_percentage instead of blocking the key entirely.
     - permissions: Optional[dict] - key-specific permissions. Currently just used for turning off pii masking (if connected). Example - {"pii": false}
     - model_max_budget: Optional[Dict[str, BudgetConfig]] - Model-specific budgets {"gpt-4": {"budget_limit": 0.0005, "time_period": "30d"}}}. IF null or {} then no model specific budget.
@@ -2124,6 +2129,13 @@ async def _process_single_key_update(
             prisma_client=prisma_client,
         )
 
+    _check_guardrail_opt_out_caller_permission(
+        update_key_request.metadata,
+        user_api_key_dict,
+        disable_global_guardrails=update_key_request.disable_global_guardrails,
+        existing_metadata=existing_key_row.metadata,
+    )
+
     # Check team member permissions
     if prisma_client is not None:
         await TeamMemberPermissionChecks.can_team_member_execute_key_management_endpoint(
@@ -2299,6 +2311,12 @@ async def _validate_update_key_data(
         user_api_key_dict=user_api_key_dict,
     )
     _check_key_config_caller_permission(data.config, existing_key_row.config, user_api_key_dict)
+    _check_guardrail_opt_out_caller_permission(
+        data.metadata,
+        user_api_key_dict,
+        disable_global_guardrails=data.disable_global_guardrails,
+        existing_metadata=existing_key_row.metadata,
+    )
 
     _validate_caller_can_change_key_ownership(
         data=data,
@@ -2564,7 +2582,7 @@ async def update_key_fn(
     - send_invite_email: Optional[bool] - Send invite email to user_id
     - guardrails: Optional[List[str]] - List of active guardrails for the key
     - policies: Optional[List[str]] - List of policy names to apply to the key. Policies define guardrails, conditions, and inheritance rules.
-    - disable_global_guardrails: Optional[bool] - Whether to disable global guardrails for the key.
+    - disable_global_guardrails: Optional[bool] - Whether to disable global guardrails for the key. Proxy admin only.
     - throttle_on_budget_exceeded: Optional[bool] - When the key exceeds its max_budget, throttle its tpm/rpm to the global budget_exceeded_throttle_percentage instead of blocking the key entirely.
     - prompts: Optional[List[str]] - List of prompts that the key is allowed to use.
     - blocked: Optional[bool] - Whether the key is blocked
@@ -4494,6 +4512,12 @@ async def _execute_virtual_key_regeneration(
 
     if data is not None:
         _check_key_config_caller_permission(data.config, key_in_db.config, user_api_key_dict)
+        _check_guardrail_opt_out_caller_permission(
+            data.metadata,
+            user_api_key_dict,
+            disable_global_guardrails=data.disable_global_guardrails,
+            existing_metadata=key_in_db.metadata,
+        )
 
     # Apply the same membership rule used on /key/update: when the caller
     # asks to point the regenerated key at a different organization_id,

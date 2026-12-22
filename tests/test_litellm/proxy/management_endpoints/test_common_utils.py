@@ -925,3 +925,58 @@ class TestUpdateMetadataFieldMove:
             _update_metadata_fields(updated_kv)
         assert "guardrails" not in updated_kv
         assert updated_kv["metadata"]["guardrails"] == ["g1"]
+
+
+_NON_ADMIN_ROLES = [LitellmUserRoles.INTERNAL_USER, LitellmUserRoles.ORG_ADMIN, LitellmUserRoles.TEAM, None]
+
+
+@pytest.mark.parametrize("role", _NON_ADMIN_ROLES)
+@pytest.mark.parametrize(
+    "metadata, disable, existing",
+    [
+        (None, True, None),
+        ({"disable_global_guardrails": True}, None, None),
+        ({"disable_global_guardrails": True}, None, {"disable_global_guardrails": False}),
+        ({"opted_out_global_guardrails": ["pii"]}, None, None),
+        ({"opted_out_global_guardrails": ["pii", "new"]}, None, {"opted_out_global_guardrails": ["pii"]}),
+        (None, True, {"opted_out_global_guardrails": ["pii"]}),
+    ],
+)
+def test_guardrail_opt_out_needs_a_proxy_admin(role, metadata, disable, existing):
+    from fastapi import HTTPException
+
+    from litellm.proxy.management_endpoints.common_utils import _check_guardrail_opt_out_caller_permission
+
+    kwargs = {"disable_global_guardrails": disable, "existing_metadata": existing, "entity": "team"}
+    with pytest.raises(HTTPException) as exc:
+        _check_guardrail_opt_out_caller_permission(metadata, UserAPIKeyAuth(user_role=role), **kwargs)
+    assert exc.value.status_code == 403
+    assert "on a team" in str(exc.value.detail)
+
+    _check_guardrail_opt_out_caller_permission(
+        metadata, UserAPIKeyAuth(user_role=LitellmUserRoles.PROXY_ADMIN), **kwargs
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata, disable",
+    [
+        (None, None),
+        (None, False),
+        (None, True),
+        ({}, None),
+        ({"disable_global_guardrails": True, "opted_out_global_guardrails": ["pii", "secrets"]}, True),
+        ({"disable_global_guardrails": False, "opted_out_global_guardrails": ["secrets"]}, False),
+        ({"opted_out_global_guardrails": []}, None),
+        ({"opted_out_global_guardrails": None}, None),
+    ],
+)
+def test_stored_guardrail_opt_outs_can_be_kept_shortened_or_cleared(metadata, disable):
+    from litellm.proxy.management_endpoints.common_utils import _check_guardrail_opt_out_caller_permission
+
+    _check_guardrail_opt_out_caller_permission(
+        metadata,
+        UserAPIKeyAuth(user_role=LitellmUserRoles.INTERNAL_USER),
+        disable_global_guardrails=disable,
+        existing_metadata={"disable_global_guardrails": True, "opted_out_global_guardrails": ["pii", "secrets"]},
+    )

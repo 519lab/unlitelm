@@ -3713,3 +3713,16 @@ async def test_new_user_non_admin_cannot_set_config_model_list_on_the_created_ke
     error, helper = await _new_user_as_org_admin(mocker, config=config, auto_create_key=False)
     assert "reached key creation" in error.message
     helper.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [{"disable_global_guardrails": True}, {"opted_out_global_guardrails": ["pii"]}])
+async def test_new_user_non_admin_cannot_opt_the_created_key_out_of_guardrails(mocker, metadata):
+    error, helper = await _new_user_as_org_admin(mocker, metadata=metadata)
+    assert str(error.code) == "403"
+    assert "global_guardrails" in error.message
+    helper.assert_not_awaited()
+
+    error, helper = await _new_user_as_org_admin(mocker, metadata={"app": "x"})
+    assert "reached key creation" in error.message
+    helper.assert_awaited_once()

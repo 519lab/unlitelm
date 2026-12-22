@@ -34,6 +34,7 @@ from litellm.proxy.management_endpoints.common_daily_activity import (
     get_daily_activity_aggregated,
 )
 from litellm.proxy.management_endpoints.common_utils import (
+    _check_guardrail_opt_out_caller_permission,
     _is_user_team_admin,
     _user_has_admin_view,
     require_caller_user_id_for_non_admin,
@@ -453,6 +454,7 @@ async def new_user(
         )
         if data.auto_create_key:
             _check_key_config_caller_permission(data.config, None, user_api_key_dict)
+            _check_guardrail_opt_out_caller_permission(data.metadata, user_api_key_dict)
 
         data_json = data.json()  # type: ignore
         data_json = _update_internal_new_user_params(data_json, data)

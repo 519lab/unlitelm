@@ -15419,3 +15419,81 @@ async def test_key_owner_can_keep_or_clear_a_stored_key_config(route, fields):
         route, caller=_make_alice_internal_user(), fields=fields, stored={"config": _KEY_CONFIG}
     )
     assert {name: written[name] for name in fields} == fields
+
+
+_GUARDRAIL_OPT_OUTS = [
+    {"disable_global_guardrails": True},
+    {"metadata": {"disable_global_guardrails": True}},
+    {"metadata": {"opted_out_global_guardrails": ["pii"]}},
+]
+
+
+def _written_metadata(values):
+    metadata = values["metadata"]
+    return json.loads(metadata) if isinstance(metadata, str) else metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generate", "update", "regenerate"])
+@pytest.mark.parametrize("fields", _GUARDRAIL_OPT_OUTS)
+async def test_only_proxy_admins_can_opt_a_key_out_of_global_guardrails(monkeypatch, route, fields):
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    monkeypatch.setattr("litellm.proxy.proxy_server.premium_user", True)
+
+    with pytest.raises(HTTPException) as exc:
+        await _submit_key_change(route, caller=_make_alice_internal_user(), fields=fields, stored={})
+    assert exc.value.status_code == 403
+    assert "global_guardrails" in str(exc.value.detail)
+
+    written = await _submit_key_change(route, caller=_KEY_CHANGE_ADMIN, fields=fields, stored={})
+    expected = fields.get("metadata", fields)
+    assert expected.items() <= _written_metadata(written).items()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["update", "regenerate"])
+@pytest.mark.parametrize("resend_metadata", [True, False])
+async def test_key_owner_can_edit_a_key_an_admin_opted_out(route, resend_metadata):
+    stored = {"disable_global_guardrails": True, "opted_out_global_guardrails": ["pii"]}
+    fields = {"tpm_limit": 42, **({"metadata": {**stored, "app": "x"}} if resend_metadata else {})}
+
+    written = await _submit_key_change(
+        route, caller=_make_alice_internal_user(), fields=fields, stored={"metadata": stored}
+    )
+    assert written["tpm_limit"] == 42
+    assert stored.items() <= _written_metadata(written).items()
+
+
+@pytest.mark.asyncio
+async def test_default_key_metadata_may_opt_out_of_global_guardrails(monkeypatch):
+    """default_key_generate_params is the operator's own choice, not the caller's."""
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", None)
+    default_metadata = {"opted_out_global_guardrails": ["pii"]}
+    monkeypatch.setattr(litellm, "default_key_generate_params", {"metadata": default_metadata})
+
+    written = await _submit_key_change("generate", caller=_make_alice_internal_user(), fields={}, stored={})
+    assert written["metadata"] == default_metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [{"disable_global_guardrails": True}, {"opted_out_global_guardrails": ["pii"]}])
+async def test_bulk_update_team_keys_blocks_guardrail_opt_outs(monkeypatch, metadata):
+    from litellm.proxy.management_endpoints.key_management_endpoints import bulk_update_team_keys
+    from litellm.types.proxy.management_endpoints.key_management_endpoints import (
+        BulkUpdateTeamKeysRequest,
+        KeyUpdateFields,
+    )
+
+    mock = _setup_team_keys_mocks(monkeypatch, find_many=[_make_team_key("tok-a")])
+
+    response = await bulk_update_team_keys(
+        data=BulkUpdateTeamKeysRequest(
+            team_id="team-abc", all_keys_in_team=True, update_fields=KeyUpdateFields(metadata=metadata)
+        ),
+        user_api_key_dict=_internal_user(),
+        litellm_changed_by=None,
+    )
+
+    assert response.successful_updates == []
+    assert "Only proxy admins" in response.failed_updates[0].failed_reason
+    mock.update_data.assert_not_called()

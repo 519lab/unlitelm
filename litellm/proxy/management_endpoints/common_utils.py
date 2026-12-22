@@ -103,6 +103,45 @@ def _check_passthrough_routes_caller_permission(
         )
 
 
+def _metadata_value(metadata: object, field: str) -> object:
+    return metadata.get(field) if isinstance(metadata, dict) else None
+
+
+def _opted_out_guardrail_names(metadata: object) -> tuple[object, ...]:
+    names = _metadata_value(metadata, "opted_out_global_guardrails")
+    return tuple(names) if isinstance(names, list) else ()
+
+
+def _check_guardrail_opt_out_caller_permission(
+    metadata: object,
+    user_api_key_dict: UserAPIKeyAuth,
+    *,
+    disable_global_guardrails: bool | None = None,
+    existing_metadata: object = None,
+    entity: str = "key",
+) -> None:
+    """
+    Only proxy admins may exempt a key or team from default-on guardrails, through
+    `disable_global_guardrails` (top-level or under `metadata`) or by adding a name to
+    `metadata.opted_out_global_guardrails`. Opt-outs that are already stored can be
+    resent, shortened or cleared, so unrelated edits to an exempted object still work.
+    """
+    if user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN.value:
+        return
+    requests_disable = bool(disable_global_guardrails) or bool(_metadata_value(metadata, "disable_global_guardrails"))
+    if requests_disable and _metadata_value(existing_metadata, "disable_global_guardrails") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": f"Only proxy admins can set `disable_global_guardrails` on a {entity}."},
+        )
+    stored_names = _opted_out_guardrail_names(existing_metadata)
+    if any(name not in stored_names for name in _opted_out_guardrail_names(metadata)):
+        raise HTTPException(
+            status_code=403,
+            detail={"error": f"Only proxy admins can add to `opted_out_global_guardrails` on a {entity}."},
+        )
+
+
 def _is_user_team_admin(user_api_key_dict: UserAPIKeyAuth, team_obj: LiteLLM_TeamTable) -> bool:
     for member in team_obj.members_with_roles:
         if (member.user_id is not None and member.user_id == user_api_key_dict.user_id) and member.role == "admin":
