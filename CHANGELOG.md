@@ -9,6 +9,20 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- Security: `/audit` and `/audit/{id}` let an organization admin read the audit log of every organization. They now require a proxy admin or proxy admin viewer, so they also answer 403 on a proxy with no master key (upstream advisory GHSA-grcm-25j3-jhgf, #238)
+- Security: an organization admin could delete a proxy admin's account or remove them from an organization. Both now answer 403 (upstream advisory GHSA-c66c-rh2j-r8qc, #238)
+- Security: `/user/info` no longer returns a team's stored callback credentials. Read them with `/team/{team_id}/callback` (upstream advisory GHSA-32cr-5g4j-jxgv, #238)
+- Security: invitation links stop working at their exact expiry time instead of at the end of that UTC day (upstream advisory GHSA-cj9v-83wf-546w, #238)
+- Security: `/v2/user/info` shows a team admin only the teams they share with a member. Proxy admins, and team admins who are also an admin of the member's organization, still see all of them (upstream advisory GHSA-hpwv-qgxp-c4rw, #238)
+- Security: `/v1/models` listed every model for a personal key without a model list. It now lists the models the key's owner may use (upstream advisory GHSA-j6xq-gq5v-jr64, #238)
+- Security: a project's vector store list is now enforced; requests for other stores answer 401. Check any project that has one, because until now it had no effect (upstream advisory GHSA-3r6x-69x7-386g, #238)
+- Security: the Lakera guardrail ignored Lakera's own verdict once any category threshold was set. Flagged content is now blocked unless a threshold covers every flagged category, so guardrails with thresholds may block more (upstream advisory GHSA-88j6-m55w-9whj, #238)
+- Security: key and team vector store lists also apply to `/v1/rag/query`, and all vector store lists apply when no vector store registry is configured (#238)
+- `/project/update` can change, add or clear a project's vector store list. It answered 500 (#238)
+- A refused bulk `/user/delete` changes nothing. It used to remove the users listed before the refused one from their teams (#238)
+- `/organization/member_update` and `/organization/member_delete` accept `user_email` when exactly one user has that address. They always answered 400 (#238)
+
 ## [3.1.7] - 2026-12-22
 
 ### Fixed
