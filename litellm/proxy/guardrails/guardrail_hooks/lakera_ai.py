@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, os.path.abspath("../.."))  # Adds the parent directory to the system path
 import json
 import sys
-from typing import Dict, List, Literal, Optional, Union
+from typing import Dict, Final, List, Literal, Optional, Union
 
 import httpx
 from fastapi import HTTPException
@@ -38,6 +38,8 @@ from litellm.types.guardrails import (
 )
 
 GUARDRAIL_NAME = "lakera_prompt_injection"
+
+_THRESHOLD_CATEGORIES: Final = ("jailbreak", "prompt_injection")
 
 INPUT_POSITIONING_MAP = {
     Role.SYSTEM.value: 0,
@@ -77,31 +79,30 @@ class lakeraAI_Moderation(CustomGuardrail):
             return
 
         flagged = _results[0].get("flagged", False)
-        category_scores: Optional[dict] = _results[0].get("category_scores", None)
+        category_scores = _results[0].get("category_scores") or {}
+        thresholds = self.category_thresholds or {}
+        decided_by_threshold = frozenset(
+            category
+            for category in _THRESHOLD_CATEGORIES
+            if thresholds.get(category) is not None and category_scores.get(category) is not None
+        )
 
-        if self.category_thresholds is not None:
-            if category_scores is not None:
-                typed_cat_scores = LakeraCategoryThresholds(**category_scores)
-                if "jailbreak" in typed_cat_scores and "jailbreak" in self.category_thresholds:
-                    # check if above jailbreak threshold
-                    if typed_cat_scores["jailbreak"] >= self.category_thresholds["jailbreak"]:
-                        raise HTTPException(
-                            status_code=400,
-                            detail={
-                                "error": "Violated jailbreak threshold",
-                                "lakera_ai_response": response,
-                            },
-                        )
-                if "prompt_injection" in typed_cat_scores and "prompt_injection" in self.category_thresholds:
-                    if typed_cat_scores["prompt_injection"] >= self.category_thresholds["prompt_injection"]:
-                        raise HTTPException(
-                            status_code=400,
-                            detail={
-                                "error": "Violated prompt_injection threshold",
-                                "lakera_ai_response": response,
-                            },
-                        )
-        elif flagged is True:
+        for category in _THRESHOLD_CATEGORIES:
+            if category in decided_by_threshold and category_scores[category] >= thresholds[category]:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": f"Violated {category} threshold",
+                        "lakera_ai_response": response,
+                    },
+                )
+
+        # A threshold overrides the flagged verdict only when it covers every category Lakera flagged
+        flagged_categories = frozenset(
+            category for category, is_flagged in (_results[0].get("categories") or {}).items() if is_flagged is True
+        )
+        overridden = bool(flagged_categories) and flagged_categories <= decided_by_threshold
+        if flagged is True and not overridden:
             raise HTTPException(
                 status_code=400,
                 detail={

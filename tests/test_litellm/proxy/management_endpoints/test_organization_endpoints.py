@@ -695,3 +695,80 @@ async def test_organization_member_delete_rejects_unauthorized_caller(
             user_api_key_dict=unauthorized_caller,
         )
     assert exc.value.status_code == 403
+
+
+def _user_table_with_prisma_lookup_rules(users):
+    """find_unique rejects any field without a unique constraint, as the generated Prisma client does."""
+
+    async def find_unique(where, **_):
+        if not where.keys() <= {"user_id", "sso_user_id"}:
+            raise ValueError("Could not find field at `findUniqueLiteLLM_UserTable.where`")
+        return next((user for user in users if user.user_id == where["user_id"]), None)
+
+    table = MagicMock()
+    table.find_unique = AsyncMock(side_effect=find_unique)
+    table.find_many = AsyncMock(return_value=users)
+    return table
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [0, 1, 2])
+async def test_find_member_if_email_requires_exactly_one_user(matches):
+    from litellm.proxy._types import LiteLLM_UserTable
+    from litellm.proxy.management_endpoints.organization_endpoints import find_member_if_email
+
+    prisma = MagicMock()
+    prisma.db.litellm_usertable = _user_table_with_prisma_lookup_rules(
+        [LiteLLM_UserTable(user_id=f"user-{n}", user_email="shared@example.com") for n in range(matches)]
+    )
+
+    if matches == 1:
+        assert (await find_member_if_email("shared@example.com", prisma)).user_id == "user-0"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await find_member_if_email("shared@example.com", prisma)
+        assert exc.value.status_code == 400
+    assert prisma.db.litellm_usertable.find_many.call_args.kwargs["where"] == {"user_email": "shared@example.com"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "caller_role, target_role, allowed",
+    [
+        ("internal_user", "proxy_admin", False),
+        ("internal_user", "proxy_admin_viewer", False),
+        ("internal_user", "internal_user", True),
+        ("proxy_admin", "proxy_admin", True),
+    ],
+)
+async def test_organization_member_delete_protects_global_admins(caller_role, target_role, allowed):
+    from litellm.proxy._types import LiteLLM_UserTable, OrganizationMemberDeleteRequest, UserAPIKeyAuth
+    from litellm.proxy.management_endpoints.organization_endpoints import organization_member_delete
+
+    org_admin = MagicMock()
+    org_admin.organization_memberships = [MagicMock(organization_id="org-A", user_role="org_admin")]
+    prisma = MagicMock()
+    target = LiteLLM_UserTable(user_id="target", user_role=target_role)
+    prisma.db.litellm_usertable = _user_table_with_prisma_lookup_rules([target])
+    prisma.db.litellm_organizationmembership.delete = AsyncMock(return_value="removed")
+
+    async def remove_target():
+        return await organization_member_delete(
+            data=OrganizationMemberDeleteRequest(organization_id="org-A", user_email="target@example.com"),
+            user_api_key_dict=UserAPIKeyAuth(user_id="org-admin", user_role=caller_role),
+        )
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", prisma),
+        patch(
+            "litellm.proxy.management_endpoints.organization_endpoints.get_user_object",
+            new=AsyncMock(return_value=org_admin),
+        ),
+    ):
+        if allowed:
+            assert await remove_target() == "removed"
+        else:
+            with pytest.raises(HTTPException) as exc:
+                await remove_target()
+            assert exc.value.status_code == 403
+            prisma.db.litellm_organizationmembership.delete.assert_not_called()

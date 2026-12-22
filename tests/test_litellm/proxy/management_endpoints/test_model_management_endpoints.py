@@ -3062,3 +3062,127 @@ class TestPatchModelBlockedAuthGate:
             )
             assert result is updated_row
             mock_prisma.db.litellm_proxymodeltable.update.assert_awaited_once()
+
+
+class TestModelWriteResponseRedaction:
+    """POST /model/new, POST /model/update and PATCH /model/{id}/update return the stored row, whose
+    litellm_params hold salt-key ciphertext. Only a proxy admin may see it."""
+
+    MODEL_ID = "m1"
+    STORED_PARAMS = {
+        "model": "ciphertext-of-model",
+        "api_key": "ciphertext-of-key",
+        "extra_headers": {"Authorization": "Bearer nested-secret"},
+        "rpm": 5,
+        "use_in_pass_through": False,
+    }
+
+    def _row(self) -> LiteLLM_ProxyModelTable:
+        return LiteLLM_ProxyModelTable(
+            model_id=self.MODEL_ID,
+            model_name="team-model",
+            litellm_params=self.STORED_PARAMS,
+            model_info={"id": self.MODEL_ID},
+            created_by="someone",
+            updated_by="someone",
+        )
+
+    async def _write(self, endpoint: str, user_role: LitellmUserRoles):
+        from litellm.proxy.management_endpoints.model_management_endpoints import (
+            add_new_model,
+            patch_model,
+            update_model,
+        )
+        from litellm.types.router import ModelInfo, updateLiteLLMParams
+
+        caller = UserAPIKeyAuth(user_id="caller", user_role=user_role)
+        prisma = MagicMock()
+        table = prisma.db.litellm_proxymodeltable
+        table.find_unique = AsyncMock(return_value=self._row())
+        table.create = AsyncMock(return_value=self._row())
+        table.update = AsyncMock(return_value=self._row())
+        proxy_config = MagicMock()
+        proxy_config.add_deployment = AsyncMock()
+
+        server = "litellm.proxy.proxy_server"
+        endpoints = "litellm.proxy.management_endpoints.model_management_endpoints"
+        with (
+            patch(f"{server}.prisma_client", prisma),
+            patch(f"{server}.llm_router", MagicMock()),
+            patch(f"{server}.store_model_in_db", True),
+            patch(f"{server}.premium_user", True),
+            patch(f"{server}.proxy_config", proxy_config),
+            patch(f"{server}.proxy_logging_obj", MagicMock()),
+            patch(f"{server}.general_settings", {}),
+            patch(
+                f"{endpoints}.ModelManagementAuthChecks.can_user_make_model_call",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                f"{endpoints}.encrypt_value_helper",
+                side_effect=lambda value, **kwargs: value,
+            ),
+            patch(f"{endpoints}.clear_cache", new=AsyncMock(return_value=None)),
+        ):
+            if endpoint == "new":
+                return await add_new_model(
+                    model_params=Deployment(
+                        model_name="team-model",
+                        litellm_params=LiteLLM_Params(model="openai/gpt-4o-mini"),
+                        model_info={"id": self.MODEL_ID},
+                    ),
+                    user_api_key_dict=caller,
+                )
+            changes = updateDeployment(
+                litellm_params=updateLiteLLMParams(api_key="chosen-text"),
+                model_info=ModelInfo(id=self.MODEL_ID),
+            )
+            if endpoint == "update":
+                return await update_model(
+                    model_params=changes, user_api_key_dict=caller
+                )
+            return await patch_model(
+                model_id=self.MODEL_ID, patch_data=changes, user_api_key_dict=caller
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("endpoint", ["new", "update", "patch"])
+    async def test_team_admin_gets_no_stored_values(self, endpoint):
+        result = await self._write(endpoint, LitellmUserRoles.INTERNAL_USER)
+
+        assert result["model_id"] == self.MODEL_ID
+        assert result["model_name"] == "team-model"
+        assert result["litellm_params"] == {
+            "model": "REDACTED",
+            "api_key": "REDACTED",
+            "extra_headers": "REDACTED",
+            "rpm": 5,
+            "use_in_pass_through": False,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("endpoint", ["new", "update", "patch"])
+    async def test_proxy_admin_still_gets_the_stored_row(self, endpoint):
+        result = await self._write(endpoint, LitellmUserRoles.PROXY_ADMIN)
+
+        assert result.litellm_params == self.STORED_PARAMS
+
+    def test_params_stored_as_a_json_string_stay_a_string(self):
+        from litellm.proxy.management_endpoints.model_management_endpoints import (
+            _model_write_response,
+        )
+
+        row = MagicMock()
+        row.model_dump_json.return_value = json.dumps(
+            {
+                "model_id": self.MODEL_ID,
+                "litellm_params": json.dumps(self.STORED_PARAMS),
+            }
+        )
+        result = _model_write_response(
+            row,
+            UserAPIKeyAuth(user_id="caller", user_role=LitellmUserRoles.INTERNAL_USER),
+        )
+
+        assert isinstance(result["litellm_params"], str)
+        assert json.loads(result["litellm_params"])["api_key"] == "REDACTED"

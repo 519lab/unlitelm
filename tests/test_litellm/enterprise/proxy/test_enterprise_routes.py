@@ -7,8 +7,17 @@ from breaking the enterprise proxy initialization.
 
 import ast
 import os
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from litellm_enterprise.proxy.audit_logging_endpoints import router as audit_router
+from litellm_enterprise.types.proxy.audit_logging_endpoints import AuditLogResponse
+
+from litellm.proxy._types import LitellmUserRoles, UserAPIKeyAuth
+from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
 
 def test_enterprise_routes_all_imports_exist():
@@ -76,3 +85,44 @@ def test_enterprise_routes_all_imports_exist():
         error_msg += "\n".join(missing_imports)
         error_msg += "\n\nThis usually means a module was moved or deleted but the import wasn't updated."
         pytest.fail(error_msg)
+
+
+def _get_audit_route(path: str, user_role: LitellmUserRoles):
+    app = FastAPI()
+    app.include_router(audit_router)
+    app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(user_id="caller", user_role=user_role)
+
+    entry = AuditLogResponse(
+        id="log-1",
+        updated_at=datetime(2026, 1, 1),
+        changed_by="someone",
+        changed_by_api_key="hash",
+        action="created",
+        table_name="LiteLLM_TeamTable",
+        object_id="team-of-another-org",
+        before_value=None,
+        updated_values={},
+    )
+    prisma = MagicMock()
+    prisma.db.litellm_auditlog.find_many = AsyncMock(return_value=[entry])
+    prisma.db.litellm_auditlog.count = AsyncMock(return_value=1)
+    prisma.db.litellm_auditlog.find_unique = AsyncMock(return_value=entry)
+    with patch("litellm.proxy.proxy_server.prisma_client", prisma):
+        return TestClient(app).get(path)
+
+
+@pytest.mark.parametrize("path", ["/audit", "/audit/log-1"])
+@pytest.mark.parametrize(
+    "user_role, expected_status",
+    [
+        (LitellmUserRoles.PROXY_ADMIN, 200),
+        (LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY, 200),
+        (LitellmUserRoles.ORG_ADMIN, 403),
+        (LitellmUserRoles.INTERNAL_USER, 403),
+    ],
+)
+def test_audit_log_requires_proxy_wide_admin_role(path, user_role, expected_status):
+    response = _get_audit_route(path=path, user_role=user_role)
+
+    assert response.status_code == expected_status
+    assert ("team-of-another-org" in response.text) is (expected_status == 200)

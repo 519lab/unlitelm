@@ -65,6 +65,11 @@ from litellm.proxy.auth.auth_utils import (
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler
 from litellm.proxy.auth.oauth2_check import Oauth2Handler
 from litellm.proxy.auth.oauth2_proxy_hook import handle_oauth2_proxy_request
+from litellm.proxy.auth.pass_through_auth import (
+    pass_through_auth_enabled,
+    pass_through_request_is_open,
+    pass_through_serving_entries,
+)
 from litellm.proxy.auth.auth_method import AuthMethod
 from litellm.proxy.auth.network import TrustedProxyConfig, resolve_network_context
 from litellm.proxy.auth.resolvers import CredentialRef, Principal
@@ -605,14 +610,13 @@ def get_api_key(
         passed_in_key = google_auth_key
         api_key = google_auth_key
     elif pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if endpoint.get("path", "") == route:
-                headers: Optional[dict] = endpoint.get("headers", None)
-                if headers is not None:
-                    header_key: str = headers.get("litellm_user_api_key", "")
-                    if request.headers.get(header_key) is not None:
-                        api_key = request.headers.get(header_key) or ""
-                        passed_in_key = api_key
+        for endpoint in pass_through_serving_entries(pass_through_endpoints, route, request):
+            headers: dict | None = endpoint.get("headers", None)
+            if headers is not None:
+                header_key: str = headers.get("litellm_user_api_key", "")
+                if request.headers.get(header_key) is not None:
+                    api_key = request.headers.get(header_key) or ""
+                    passed_in_key = api_key
     return api_key, passed_in_key
 
 
@@ -633,35 +637,36 @@ async def check_api_key_for_custom_headers_or_pass_through_endpoints(
         if request.headers.get("litellm_user_api_key") is not None:
             api_key = request.headers.get("litellm_user_api_key") or ""
     if pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if isinstance(endpoint, dict) and endpoint.get("path", "") == route:
-                ## IF AUTH DISABLED
-                # Default to True: a config dict with no ``auth`` key
-                # otherwise produced an unauthenticated forwarder. The
-                # Pydantic ``PassThroughGenericEndpoint.auth`` default
-                # is also True, but raw config dicts skip that path —
-                # so this runtime check has to default to True too.
-                if endpoint.get("auth", True) is not True:
-                    return UserAPIKeyAuth()
-                ## IF AUTH ENABLED
-                ### IF CUSTOM PARSER REQUIRED
-                if endpoint.get("custom_auth_parser") is not None and endpoint.get("custom_auth_parser") == "langfuse":
-                    # langfuse returns {'Authorization': 'Basic <base64(username:password)>'}
-                    # check the langfuse public key if it contains the litellm api key
-                    import base64
+        ## IF AUTH DISABLED
+        # Default to True: a config dict with no ``auth`` key
+        # otherwise produced an unauthenticated forwarder. The
+        # Pydantic ``PassThroughGenericEndpoint.auth`` default
+        # is also True, but raw config dicts skip that path —
+        # so this runtime check has to default to True too.
+        if pass_through_request_is_open(pass_through_endpoints, route, request, default_auth=True):
+            return UserAPIKeyAuth()
+        for endpoint in pass_through_serving_entries(pass_through_endpoints, route, request):
+            if not pass_through_auth_enabled(endpoint, default=True):
+                continue
+            ## IF AUTH ENABLED
+            ### IF CUSTOM PARSER REQUIRED
+            if endpoint.get("custom_auth_parser") is not None and endpoint.get("custom_auth_parser") == "langfuse":
+                # langfuse returns {'Authorization': 'Basic <base64(username:password)>'}
+                # check the langfuse public key if it contains the litellm api key
+                import base64
 
-                    api_key = api_key.replace("Basic ", "").strip()
-                    decoded_bytes = base64.b64decode(api_key)
-                    decoded_str = decoded_bytes.decode("utf-8")
-                    api_key = decoded_str.split(":")[0]
-                else:
-                    headers = endpoint.get("headers", None)
-                    if headers is not None:
-                        header_key = headers.get("litellm_user_api_key", "")
-                        if (
-                            isinstance(request.headers, dict) and request.headers.get(key=header_key) is not None  # type: ignore
-                        ):
-                            api_key = request.headers.get(key=header_key)  # type: ignore
+                api_key = api_key.replace("Basic ", "").strip()
+                decoded_bytes = base64.b64decode(api_key)
+                decoded_str = decoded_bytes.decode("utf-8")
+                api_key = decoded_str.split(":")[0]
+            else:
+                headers = endpoint.get("headers", None)
+                if headers is not None:
+                    header_key = headers.get("litellm_user_api_key", "")
+                    if (
+                        isinstance(request.headers, dict) and request.headers.get(key=header_key) is not None  # type: ignore
+                    ):
+                        api_key = request.headers.get(key=header_key)  # type: ignore
     return api_key
 
 
@@ -2130,10 +2135,10 @@ async def _run_centralized_common_checks(
     # admin-only. The "auth" flag on the endpoint config is the
     # contract; honor it.
     pass_through_endpoints = general_settings.get("pass_through_endpoints", None)
-    if pass_through_endpoints is not None:
-        for endpoint in pass_through_endpoints:
-            if isinstance(endpoint, dict) and endpoint.get("path", "") == route and endpoint.get("auth") is not True:
-                return
+    if pass_through_endpoints is not None and pass_through_request_is_open(
+        pass_through_endpoints, route, request, default_auth=False
+    ):
+        return
 
     # No-auth dev mode: master_key unset AND no JWT/OAuth2 auth
     # configured. The builder returns an INTERNAL_USER token for any

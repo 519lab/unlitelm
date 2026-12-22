@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -377,6 +378,36 @@ def _reject_secret_references(body: Mapping[str, object]) -> None:
     _reject_secret_reference_in({k: v for k, v in body.items() if k in _SECRET_RESOLVING_PARAMS})
 
 
+def _is_credential_document(api_key: object) -> bool:
+    """True for an object, or JSON text of one, including the two encoding layers a SAP service key may have."""
+    if not isinstance(api_key, (str, bytes, bytearray)):
+        return isinstance(api_key, Mapping)
+    if isinstance(api_key, str) and not api_key.lstrip().startswith(("{", '"')):
+        return False
+    try:
+        decoded: Final[object] = json.loads(api_key)
+        return isinstance(decoded, dict) or (isinstance(decoded, str) and isinstance(json.loads(decoded), dict))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    except (RecursionError, ValueError):
+        # Past the decoder's nesting or integer limit, so it cannot be cleared
+        return True
+
+
+def reject_unopted_credential_document(api_key: object, general_settings: Mapping[str, object]) -> None:
+    """
+    A credential document names its own token and API hosts, so it retargets the request the way ``api_base`` does.
+
+    Only the proxy-wide opt-in applies: a fallback may use another provider, so one model's permission can't cover it.
+    """
+    if general_settings.get("allow_client_side_credentials") is not True and _is_credential_document(api_key):
+        raise ValueError(
+            "Rejected Request: api_key is not allowed in request body or forwarded x-api-key headers as a JSON object. "
+            "Set `general_settings.allow_client_side_credentials: true` in config.yaml to allow credential documents. "
+            "This proxy-wide setting also permits other credential and endpoint overrides."
+        )
+
+
 def _check_banned_params(
     body: dict,
     general_settings: dict,
@@ -394,6 +425,8 @@ def _check_banned_params(
     """
     if rejects_secret_references:
         _reject_secret_references(body)
+    if "api_key" in body:
+        reject_unopted_credential_document(body["api_key"], general_settings)
     for param in banned_params:
         if param not in body or param in route_owned_params:
             continue

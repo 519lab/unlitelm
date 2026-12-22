@@ -1,5 +1,5 @@
 import math
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Final, Optional, Union
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel
@@ -47,6 +47,24 @@ from litellm.repositories.team_repository import TeamRepository
 if TYPE_CHECKING:
     from litellm.proxy._types import NewProjectRequest, UpdateProjectRequest
     from litellm.proxy.utils import PrismaClient, ProxyLogging
+
+
+_GLOBAL_ADMIN_ROLES: Final = frozenset(
+    {LitellmUserRoles.PROXY_ADMIN.value, LitellmUserRoles.PROXY_ADMIN_VIEW_ONLY.value}
+)
+
+
+def require_removable_by_org_admin(user_id: str, target_role: str | None) -> None:
+    """Raise 403 when an org admin targets a user holding a proxy-wide admin role.
+
+    Belonging to the caller's organization does not put a proxy-wide admin
+    account under that organization's control.
+    """
+    if target_role in _GLOBAL_ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": f"User {user_id} is a global admin. Only PROXY_ADMIN may remove a global admin user."},
+        )
 
 
 def require_caller_user_id_for_non_admin(

@@ -1,5 +1,6 @@
 import copy
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Literal, Optional
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Callable, Dict, Final, Iterable, List, Literal, Optional
 
 import litellm
 from litellm import get_secret
@@ -26,6 +27,8 @@ _EXTRA_SENSITIVE_CALLBACK_KEYS = {"gcs_path_service_account"}
 # already-encrypted input cheaply (no decrypt-attempt round trip) and
 # avoid double-encrypting if `LITELLM_SALT_KEY` is rotated between writes.
 _CALLBACK_VAR_ENCRYPTED_PREFIX = "litellm_enc::"
+# Metadata keys that hold callback configuration, including its credentials.
+_CALLBACK_CONFIG_METADATA_KEYS: Final = frozenset({"logging", "callback_settings"})
 
 blue_color_code = "\033[94m"
 reset_color_code = "\033[0m"
@@ -577,6 +580,11 @@ def normalize_callback_names(callbacks: Iterable[Any]) -> List[Any]:
     if callbacks is None:
         return []
     return [c.lower() if isinstance(c, str) else c for c in callbacks]
+
+
+def strip_callback_config(metadata: Mapping[str, object]) -> dict[str, object]:
+    """Return metadata without the entries that carry callback credentials."""
+    return {k: v for k, v in metadata.items() if k not in _CALLBACK_CONFIG_METADATA_KEYS}
 
 
 def encrypt_callback_vars(metadata: Any) -> Any:
