@@ -39,6 +39,11 @@ class SpendUpdateQueue(BaseUpdateQueue):
 
     async def add_update(self, update: SpendUpdateQueueItem):
         """Enqueue an update to the spend update queue"""
+        entity_id = update.get("entity_id")
+        if entity_id is not None and not isinstance(entity_id, str):
+            # Aggregation keys on the id, so an unhashable one would fail the flush for every queued update
+            verbose_proxy_logger.warning("Skipping spend update for %s: id is not a string", update.get("entity_type"))
+            return
         verbose_proxy_logger.debug("Adding update to queue: %s", update)
         await self.update_queue.put(update)
 

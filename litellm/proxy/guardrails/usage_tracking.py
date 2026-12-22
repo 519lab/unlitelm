@@ -5,10 +5,12 @@ insert into SpendLogGuardrailIndex when spend logs are written.
 
 import json
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from litellm._logging import verbose_proxy_logger
+from litellm.proxy.db.column_types import GUARDRAIL_USAGE_COLUMNS, conform_columns
 from litellm.proxy.utils import PrismaClient
 from litellm.repositories.table_repositories import (
     DailyGuardrailMetricsRepository,
@@ -28,8 +30,8 @@ def _guardrail_status_to_action(status: Optional[str]) -> str:
     return "passed"
 
 
-def _parse_guardrail_info_from_payload(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Extract guardrail_information from spend log payload metadata."""
+def _parse_guardrail_info_from_payload(payload: Dict[str, Any]) -> Sequence[Mapping[str, object]]:
+    """Extract guardrail_information from spend log payload metadata, which a caller can supply."""
     meta = payload.get("metadata")
     if not meta:
         return []
@@ -43,7 +45,7 @@ def _parse_guardrail_info_from_payload(payload: Dict[str, Any]) -> List[Dict[str
     info = meta.get("guardrail_information") or meta.get("standard_logging_guardrail_information")
     if not isinstance(info, list):
         return []
-    return info
+    return tuple(conform_columns(entry, GUARDRAIL_USAGE_COLUMNS) for entry in info if isinstance(entry, dict))
 
 
 def _date_str(dt: datetime) -> str:
