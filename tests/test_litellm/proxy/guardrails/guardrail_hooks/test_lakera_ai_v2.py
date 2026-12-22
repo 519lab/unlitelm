@@ -8,8 +8,10 @@ Additional tests live in tests/guardrails_tests/test_lakera_v2.py.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.guardrails.guardrail_hooks.lakera_ai import lakeraAI_Moderation
 from litellm.proxy.guardrails.guardrail_hooks.lakera_ai_v2 import LakeraAIGuardrail
 from litellm.types.utils import ModelResponse
 
@@ -179,3 +181,39 @@ class TestLakeraInstructionsPiiMasking:
             masked_entity_count={},
         )
         assert result is False
+
+
+def _lakera_v1_result(categories, scores, flagged=True):
+    return {"results": [{"flagged": flagged, "categories": categories, "category_scores": scores}]}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _lakera_v1_result({"pii": True, "jailbreak": False}, {"jailbreak": 0.1}),
+        _lakera_v1_result({"pii": True, "jailbreak": True}, {"jailbreak": 0.1}),
+        _lakera_v1_result({"prompt_injection": True}, {"prompt_injection": 0.9, "jailbreak": 0.1}),
+        _lakera_v1_result({"jailbreak": True}, None),
+        _lakera_v1_result(None, None),
+    ],
+    ids=["other-category", "mixed-categories", "category-without-threshold", "no-scores", "bare-verdict"],
+)
+def test_lakera_v1_flagged_verdict_applies_when_thresholds_do_not_decide_it(result):
+    guardrail = lakeraAI_Moderation(api_key="test_key", category_thresholds={"jailbreak": 0.8})
+
+    with pytest.raises(HTTPException) as exc_info:
+        guardrail._check_response_flagged(result)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["error"] == "Violated content safety policy"
+
+
+def test_lakera_v1_threshold_still_decides_its_own_category():
+    guardrail = lakeraAI_Moderation(api_key="test_key", category_thresholds={"jailbreak": 0.8})
+
+    guardrail._check_response_flagged(_lakera_v1_result({"jailbreak": True}, {"jailbreak": 0.7}))
+    guardrail._check_response_flagged(_lakera_v1_result({"jailbreak": False}, {"jailbreak": 0.1}, flagged=False))
+    with pytest.raises(HTTPException) as exc_info:
+        guardrail._check_response_flagged(_lakera_v1_result({}, {"jailbreak": 0.8}, flagged=False))
+
+    assert exc_info.value.detail["error"] == "Violated jailbreak threshold"

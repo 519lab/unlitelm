@@ -7,7 +7,7 @@ Unit tests for the VERIA-55 fixes:
   member of.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -193,3 +193,61 @@ async def test_assign_key_org_blocks_caller_with_no_memberships():
             prisma_client=prisma,
         )
     assert exc_info.value.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# /project/update: object_permission
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_permission_id", ["perm-1", None], ids=["existing-list", "no-list-yet"])
+async def test_project_update_changes_vector_store_list_and_drops_cached_project(existing_permission_id):
+    from litellm_enterprise.proxy.management_endpoints.project_endpoints import update_project
+
+    from litellm.proxy._types import (
+        LiteLLM_ObjectPermissionTable,
+        LiteLLM_ProjectTableCachedObj,
+        UpdateProjectRequest,
+    )
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.utils import jsonify_object
+
+    permission = LiteLLM_ObjectPermissionTable(object_permission_id="perm-1", vector_stores=["store-old"])
+    project = LiteLLM_ProjectTableCachedObj(project_id="project-1", object_permission_id=existing_permission_id)
+    prisma = MagicMock()
+    prisma.jsonify_object = jsonify_object
+    prisma.db.litellm_projecttable.find_unique = AsyncMock(return_value=project)
+    prisma.db.litellm_projecttable.update = AsyncMock(
+        return_value=project.model_copy(update={"object_permission_id": "perm-1"})
+    )
+    prisma.db.litellm_objectpermissiontable.find_unique = AsyncMock(
+        return_value=permission if existing_permission_id else None
+    )
+    prisma.db.litellm_objectpermissiontable.upsert = AsyncMock(return_value=permission)
+    cache = UserApiKeyCache()
+    await cache.async_set_cache(key="project_id:project-1", value=project, model_type=LiteLLM_ProjectTableCachedObj)
+    await cache.async_set_cache(
+        key="object_permission_id:perm-1", value=permission, model_type=LiteLLM_ObjectPermissionTable
+    )
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", prisma),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", cache),
+        patch("litellm.proxy.proxy_server.premium_user", True),
+    ):
+        await update_project(
+            data=UpdateProjectRequest(project_id="project-1", object_permission={"vector_stores": ["store-new"]}),
+            http_request=MagicMock(),
+            user_api_key_dict=UserAPIKeyAuth(user_id="root", user_role=LitellmUserRoles.PROXY_ADMIN),
+        )
+
+    written = prisma.db.litellm_objectpermissiontable.upsert.call_args.kwargs["data"]
+    assert written["create"]["vector_stores"] == written["update"]["vector_stores"] == ["store-new"]
+    project_write = prisma.db.litellm_projecttable.update.call_args.kwargs["data"]
+    assert project_write["object_permission_id"] == "perm-1"
+    assert "object_permission" not in project_write
+    assert await cache.async_get_cache("project_id:project-1", model_type=LiteLLM_ProjectTableCachedObj) is None
+    assert (
+        await cache.async_get_cache("object_permission_id:perm-1", model_type=LiteLLM_ObjectPermissionTable) is None
+    )

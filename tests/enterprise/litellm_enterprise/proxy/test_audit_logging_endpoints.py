@@ -8,10 +8,15 @@ from litellm_enterprise.proxy.audit_logging_endpoints import router as audit_rou
 from litellm_enterprise.types.proxy.audit_logging_endpoints import AuditLogResponse
 
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
 # Create an app with just the audit router for testing
 app = FastAPI()
 app.include_router(audit_router)
+# FastAPI binds the auth dependency at import, so patching its module attribute has no effect
+app.dependency_overrides[user_api_key_auth] = lambda: UserAPIKeyAuth(
+    api_key="test-key", user_id="test-user", user_role="proxy_admin"
+)
 client = TestClient(app)
 
 # Mock data for testing

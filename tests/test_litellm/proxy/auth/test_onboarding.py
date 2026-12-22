@@ -8,7 +8,7 @@ Covers the security behavior of:
                                   session key only after the password is written
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
@@ -573,3 +573,41 @@ async def test_claim_token_revokes_existing_ui_sessions():
     assert mint_order == ["revoke", "mint"]
 
 
+_EXPIRY = datetime(2026, 3, 10, 1, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expires_at", [_EXPIRY, _EXPIRY.replace(tzinfo=None)])
+@pytest.mark.parametrize(
+    "now, expired",
+    [
+        (_EXPIRY - timedelta(minutes=1), False),
+        (_EXPIRY + timedelta(minutes=1), True),
+        (_EXPIRY + timedelta(hours=22), True),
+    ],
+)
+@pytest.mark.parametrize("endpoint", ["get_token", "claim_token"])
+async def test_invitation_expires_at_its_exact_time(endpoint, now, expired, expires_at):
+    """The expiry applies to the minute, not until the end of its UTC day."""
+    from litellm.proxy.proxy_server import claim_onboarding_link, onboarding
+
+    invite = _make_invite(is_accepted=True)
+    invite.expires_at = expires_at
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", _make_prisma(invite)),
+        patch("litellm.proxy.proxy_server.master_key", "sk-test"),
+        patch("litellm.utils.get_utc_datetime", return_value=now),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        if endpoint == "get_token":
+            await onboarding(invite_link="invite-abc", request=MagicMock())
+        else:
+            await claim_onboarding_link(
+                data=InvitationClaim(invitation_link="invite-abc", user_id="user-123", password="NewP@ssw0rd"),
+                request=_make_claim_request(),
+            )
+
+    # An unexpired link gets past the expiry check to the already-used check
+    assert exc_info.value.status_code == 401
+    assert ("expired" if expired else "already been used") in exc_info.value.detail["error"]

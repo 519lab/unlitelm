@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, Final, List, Optional, Union
 
 from fastapi import HTTPException, Request
@@ -1329,6 +1330,15 @@ class LiteLLMProxyRequestSetup:
         )
 
 
+def _reject_unopted_credential_document(api_key: str, general_settings: Mapping[str, object] | None) -> None:
+    from litellm.proxy.auth.auth_utils import reject_unopted_credential_document  # noqa: PLC0415  # import cycle
+
+    try:
+        reject_unopted_credential_document(api_key, general_settings or {})
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail={"error": str(e)}) from e
+
+
 async def add_litellm_data_to_request(
     data: dict,
     request: Request,
@@ -1408,6 +1418,7 @@ async def add_litellm_data_to_request(
     verbose_proxy_logger.debug(f"Raw Headers: {_raw_headers}")
 
     if forward_llm_auth and "x-api-key" in _headers:
+        _reject_unopted_credential_document(_headers["x-api-key"], general_settings)
         data["api_key"] = _headers["x-api-key"]
         verbose_proxy_logger.debug(
             "Setting client-provided x-api-key as api_key parameter (will override deployment key)"

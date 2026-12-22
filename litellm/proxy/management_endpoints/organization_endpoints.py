@@ -31,6 +31,7 @@ from litellm.proxy.management_endpoints.common_daily_activity import get_daily_a
 from litellm.proxy.management_endpoints.common_utils import (
     _set_object_metadata_field,
     _user_has_admin_view,
+    require_removable_by_org_admin,
 )
 from litellm.proxy.management_helpers.object_permission_utils import (
     handle_update_object_permission_common,
@@ -939,19 +940,16 @@ async def find_member_if_email(user_email: str, prisma_client: PrismaClient) -> 
     Find a member if the user_email is in LiteLLM_UserTable
     """
 
-    try:
-        existing_user_email_row: BaseModel = await UserRepository(prisma_client).table.find_unique(
-            where={"user_email": user_email}
-        )
-    except Exception:
+    # user_email has no unique constraint, so Prisma rejects it in find_unique
+    matching_users = await UserRepository(prisma_client).table.find_many(where={"user_email": user_email}, take=2)
+    if len(matching_users) != 1:
         raise HTTPException(
             status_code=400,
             detail={
                 "error": f"Unique user not found for user_email={user_email}. Potential duplicate OR non-existent user_email in LiteLLM_UserTable. Use 'user_id' instead."
             },
         )
-    existing_user_email_row_pydantic = LiteLLM_UserTable(**existing_user_email_row.model_dump())
-    return existing_user_email_row_pydantic
+    return LiteLLM_UserTable(**matching_users[0].model_dump())
 
 
 @router.patch(
@@ -1139,6 +1137,11 @@ async def organization_member_delete(
         if data.user_email is not None and data.user_id is None:
             existing_user_email_row = await find_member_if_email(data.user_email, prisma_client)
             data.user_id = existing_user_email_row.user_id
+
+        if data.user_id is not None and user_api_key_dict.user_role != LitellmUserRoles.PROXY_ADMIN:
+            target_user = await UserRepository(prisma_client).table.find_unique(where={"user_id": data.user_id})
+            if target_user is not None:
+                require_removable_by_org_admin(user_id=data.user_id, target_role=target_user.user_role)
 
         member_to_delete = await OrganizationMembershipRepository(prisma_client).table.delete(
             where={

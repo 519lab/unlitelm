@@ -11,6 +11,22 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ### Fixed
 - Security: `/model/new`, `/model/update` and `PATCH /model/{id}/update` returned a model's encrypted parameters to team admins. Anyone but a proxy admin now gets `REDACTED` for every value that is not a number or a flag (upstream advisory GHSA-64mg-x7c3-hgj7, #240)
+- Security: `/audit` and `/audit/{id}` let an organization admin read the audit log of every organization. They now require a proxy admin or proxy admin viewer, so they also answer 403 on a proxy with no master key (upstream advisory GHSA-grcm-25j3-jhgf, #238)
+- Security: an organization admin could delete a proxy admin's account or remove them from an organization. Both now answer 403 (upstream advisory GHSA-c66c-rh2j-r8qc, #238)
+- Security: `/user/info` no longer returns a team's stored callback credentials. Read them with `/team/{team_id}/callback` (upstream advisory GHSA-32cr-5g4j-jxgv, #238)
+- Security: invitation links stop working at their exact expiry time instead of at the end of that UTC day (upstream advisory GHSA-cj9v-83wf-546w, #238)
+- Security: `/v2/user/info` shows a team admin only the teams they share with a member. Proxy admins, and team admins who are also an admin of the member's organization, still see all of them (upstream advisory GHSA-hpwv-qgxp-c4rw, #238)
+- Security: `/v1/models` listed every model for a personal key without a model list. It now lists the models the key's owner may use (upstream advisory GHSA-j6xq-gq5v-jr64, #238)
+- Security: a project's vector store list is now enforced; requests for other stores answer 401. Check any project that has one, because until now it had no effect (upstream advisory GHSA-3r6x-69x7-386g, #238)
+- Security: the Lakera guardrail ignored Lakera's own verdict once any category threshold was set. Flagged content is now blocked unless a threshold covers every flagged category, so guardrails with thresholds may block more (upstream advisory GHSA-88j6-m55w-9whj, #238)
+- Security: key and team vector store lists also apply to `/v1/rag/query`, and all vector store lists apply when no vector store registry is configured (#238)
+- `/project/update` can change, add or clear a project's vector store list. It answered 500 (#238)
+- A refused bulk `/user/delete` changes nothing. It used to remove the users listed before the refused one from their teams (#238)
+- `/organization/member_update` and `/organization/member_delete` accept `user_email` when exactly one user has that address. They always answered 400 (#238)
+- Security: the Gemini managed agents routes (`/v1beta/agents`) let any key holder choose the host the proxy sent the request to, by putting `api_base` inside `litellm_params_template`, which was unpacked after the request body had been checked (upstream advisory GHSA-mr5r-2ffj-28wp). These routes now refuse destination fields with a 400, for admins too and even when `allow_client_side_credentials` is on. To use another Gemini host, set `GEMINI_API_BASE` on the proxy (#236)
+- Security: a SAP service key sent as `api_key`, or in a forwarded `x-api-key` header, names its own hosts, so any key holder could use one to send proxy requests anywhere and read the reply in the error (upstream advisory GHSA-xxg4-3v2c-w2vc). An `api_key` that is a JSON object is now refused with a 401 unless `general_settings.allow_client_side_credentials` is `true`. Service keys configured on a deployment are unaffected (#236)
+- Security: a config-file pass-through endpoint with `auth: "true"` in quotes, `"yes"` or `1` accepted requests without a key (upstream advisory GHSA-f67f-9557-458c). Those values now mean the same as `auth: true`: callers need a key, and that key or its team needs the path in `allowed_passthrough_routes`. An empty or unrecognized value, such as a typo, counts as `true`; only `false` or an equivalent opens an endpoint. When several entries share a path, each request follows the entry for its own method (#236)
+- Security: the Langfuse pass-through followed redirects to internal addresses when a key or team sets its own `langfuse_host` (upstream advisory GHSA-3j2q-w3f4-h3qp). Redirects from such a host are now returned to the caller instead of followed, so set `langfuse_host` to the final URL, including `https://` (#236)
 
 ## [3.1.7] - 2026-12-22
 

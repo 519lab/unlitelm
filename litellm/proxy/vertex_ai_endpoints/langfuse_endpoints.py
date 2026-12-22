@@ -217,6 +217,8 @@ async def langfuse_proxy_route(
         target=target_url,
         custom_headers=target_headers,
         query_params=dict(request.query_params),  # type: ignore
+        # Only the host itself was checked, so a redirect from it could still reach an internal address
+        follow_redirects=not (dynamic_host_supplied and getattr(litellm, "user_url_validation", True)),
     )  # dynamically construct pass-through endpoint based on incoming path
     received_value = await endpoint_func(
         request,
