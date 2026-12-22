@@ -515,8 +515,10 @@ class AsyncHTTPHandler:
         client_alias: Optional[str] = None,  # name for client in logs
         ssl_verify: Optional[VerifyTypes] = None,
         shared_session: Optional["ClientSession"] = None,
+        follow_redirects: bool = True,
     ):
         self.timeout = timeout
+        self.follow_redirects = follow_redirects
         self.event_hooks = event_hooks
         self.client = self.create_client(
             timeout=timeout,
@@ -560,7 +562,7 @@ class AsyncHTTPHandler:
             verify=ssl_config,
             cert=cert,
             headers=default_headers,
-            follow_redirects=True,
+            follow_redirects=self.follow_redirects,
         )
 
     async def close(self):

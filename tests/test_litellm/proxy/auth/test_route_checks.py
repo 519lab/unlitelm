@@ -3118,3 +3118,26 @@ def test_proxy_admin_viewer_can_log_out():
         request_data={},
         request=request,
     )
+
+
+@pytest.mark.parametrize(
+    "routes, method, protected",
+    [
+        ([(["GET"], False), (["POST"], True)], "POST", True),
+        ([(["GET"], False), (["POST"], True)], "GET", False),
+        ([(["GET"], False), (["GET"], True)], "GET", True),
+    ],
+)
+def test_auth_pass_through_considers_every_matching_route(routes, method, protected):
+    registered = {
+        f"id-{i}:exact:/custom:{','.join(methods)}": {"methods": methods, "auth": auth}
+        for i, (methods, auth) in enumerate(routes)
+    }
+
+    with (
+        patch(
+            "litellm.proxy.pass_through_endpoints.pass_through_endpoints._registered_pass_through_routes", registered
+        ),
+        patch("litellm.proxy.utils.get_server_root_path", return_value="/"),
+    ):
+        assert RouteChecks.is_auth_enforced_pass_through_route(route="/custom", method=method) is protected
