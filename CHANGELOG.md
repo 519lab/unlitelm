@@ -9,6 +9,9 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- Security: `/model/new`, `/model/update` and `PATCH /model/{id}/update` returned a model's encrypted parameters to team admins. Anyone but a proxy admin now gets `REDACTED` for every value that is not a number or a flag (upstream advisory GHSA-64mg-x7c3-hgj7, #240)
+
 ## [3.1.7] - 2026-12-22
 
 ### Fixed
