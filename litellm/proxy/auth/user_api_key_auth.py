@@ -65,7 +65,11 @@ from litellm.proxy.auth.auth_utils import (
 from litellm.proxy.auth.handle_jwt import JWTAuthManager, JWTHandler
 from litellm.proxy.auth.oauth2_check import Oauth2Handler
 from litellm.proxy.auth.oauth2_proxy_hook import handle_oauth2_proxy_request
-from litellm.proxy.auth.pass_through_auth import pass_through_request_is_open, pass_through_serving_entries
+from litellm.proxy.auth.pass_through_auth import (
+    pass_through_auth_enabled,
+    pass_through_request_is_open,
+    pass_through_serving_entries,
+)
 from litellm.proxy.auth.auth_method import AuthMethod
 from litellm.proxy.auth.network import TrustedProxyConfig, resolve_network_context
 from litellm.proxy.auth.resolvers import CredentialRef, Principal
@@ -642,6 +646,8 @@ async def check_api_key_for_custom_headers_or_pass_through_endpoints(
         if pass_through_request_is_open(pass_through_endpoints, route, request, default_auth=True):
             return UserAPIKeyAuth()
         for endpoint in pass_through_serving_entries(pass_through_endpoints, route, request):
+            if not pass_through_auth_enabled(endpoint, default=True):
+                continue
             ## IF AUTH ENABLED
             ### IF CUSTOM PARSER REQUIRED
             if endpoint.get("custom_auth_parser") is not None and endpoint.get("custom_auth_parser") == "langfuse":

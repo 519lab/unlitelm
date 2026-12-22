@@ -18,7 +18,8 @@ def pass_through_auth_enabled(endpoint: Mapping[str, object], *, default: bool) 
     try:
         return _AUTH_FLAG.validate_python(endpoint.get("auth", default))
     except ValidationError:
-        return False
+        # A typo must not leave the endpoint open
+        return True
 
 
 def _is_entry(endpoint: object) -> TypeGuard[Mapping[str, object]]:  # guard-ok: config keys are strings
@@ -41,14 +42,10 @@ def _serves(endpoint: Mapping[str, object], route: str, method: str) -> bool:
 def pass_through_serving_entries(
     endpoints: Sequence[object], route: str, request: Request
 ) -> tuple[Mapping[str, object], ...]:
-    """The configured entries that handle this request; HEAD falls back to GET, as routing does."""
+    """The configured entries that handle this request, by path and method."""
     scope_method: Final[object] = request.scope.get("method", "")
     method: Final = str(scope_method).upper()
-    entries: Final = tuple(endpoint for endpoint in endpoints if _is_entry(endpoint))
-    serving: Final = tuple(endpoint for endpoint in entries if _serves(endpoint, route, method))
-    if serving or method != "HEAD":
-        return serving
-    return tuple(endpoint for endpoint in entries if _serves(endpoint, route, "GET"))
+    return tuple(endpoint for endpoint in endpoints if _is_entry(endpoint) and _serves(endpoint, route, method))
 
 
 def pass_through_request_is_open(

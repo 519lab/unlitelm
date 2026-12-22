@@ -152,7 +152,7 @@ async def _is_open(endpoints: list, method: str = "POST") -> bool:
 @pytest.mark.parametrize(
     "auth, protected",
     [(True, True), ("true", True), ("True", True), ("yes", True), ("on", True), (1, True)]
-    + [(False, False), ("false", False), ("no", False), (0, False), (None, False), ("nonsense", False)],
+    + [(False, False), ("false", False), ("no", False), (0, False), (None, True), ("ture", True)],
 )
 async def test_registration_and_request_auth_read_the_flag_the_same_way(auth, protected):
     """GHSA-f67f: auth: "true" registered a protected route that then accepted requests without a key."""
@@ -175,8 +175,22 @@ async def test_open_entry_does_not_open_a_protected_method_on_the_same_path():
     ]
 
     assert await _is_open(endpoints, "GET") is True
-    assert await _is_open(endpoints, "HEAD") is True
     assert await _is_open(endpoints, "POST") is False
+
+
+@pytest.mark.asyncio
+async def test_open_entry_does_not_choose_how_a_shared_path_reads_the_key():
+    result = await check_api_key_for_custom_headers_or_pass_through_endpoints(
+        request=_request("POST"),
+        route="/fwd",
+        pass_through_endpoints=[
+            {"path": "/fwd", "auth": False, "custom_auth_parser": "langfuse"},
+            {"path": "/fwd", "auth": True},
+        ],
+        api_key="sk-1234",
+    )
+
+    assert result == "sk-1234"
 
 
 @pytest.mark.asyncio

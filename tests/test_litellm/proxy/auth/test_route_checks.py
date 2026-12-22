@@ -3125,7 +3125,6 @@ def test_proxy_admin_viewer_can_log_out():
     [
         ([(["GET"], False), (["POST"], True)], "POST", True),
         ([(["GET"], False), (["POST"], True)], "GET", False),
-        ([(["GET"], True)], "HEAD", True),
         ([(["GET"], False), (["GET"], True)], "GET", True),
     ],
 )
