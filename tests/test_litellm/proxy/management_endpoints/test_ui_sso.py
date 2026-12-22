@@ -7517,3 +7517,27 @@ async def test_sso_debug_routes_are_not_found_unless_enabled(monkeypatch, flag, 
         await getattr(ui_sso, route_name)(MagicMock())
 
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sso_team_creation_keeps_operator_guardrail_opt_outs(monkeypatch):
+    """default_team_params is operator config, so the admin-only opt-out gate must not reject it."""
+    metadata = {"opted_out_global_guardrails": ["pii"]}
+    monkeypatch.setattr(litellm, "default_team_params", {"metadata": metadata})
+    mock_prisma = MagicMock()
+    mock_prisma.db.litellm_teamtable.find_first = AsyncMock(return_value=None)
+    mock_prisma.db.litellm_teamtable.create = AsyncMock()
+    mock_prisma.db.litellm_teamtable.count = AsyncMock(return_value=0)
+    mock_prisma.get_data = AsyncMock(return_value=None)
+    mock_prisma.jsonify_team_object = MagicMock(side_effect=lambda db_data: db_data)
+    monkeypatch.setattr("litellm.proxy.proxy_server.prisma_client", mock_prisma)
+
+    await MicrosoftSSOHandler.create_litellm_teams_from_service_principal_team_ids(
+        service_principal_teams=[
+            MicrosoftServicePrincipalTeam(principalId="team-sso", principalDisplayName="Test Team")
+        ]
+    )
+
+    mock_prisma.db.litellm_teamtable.create.assert_awaited_once()
+    created = mock_prisma.db.litellm_teamtable.create.await_args.kwargs["data"]
+    assert created["metadata"] == metadata

@@ -4757,6 +4757,27 @@ async def test_key_budget_alerts_read_spend_counter_not_stale_cached_spend(check
     assert proxy_logging_obj.alerts == [(alert_type, 9.0)]
 
 
+async def _call_resolved_model_check(monkeypatch, *, model, valid_token):
+    from litellm.proxy.auth.auth_checks import can_key_call_resolved_model
+
+    for name in ("prisma_client", "proxy_logging_obj", "user_api_key_cache"):
+        monkeypatch.setattr(f"litellm.proxy.proxy_server.{name}", None)
+    await can_key_call_resolved_model(model=model, llm_model_list=None, valid_token=valid_token, llm_router=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [{}, {"any": "value"}, {"model_list": []}])
+async def test_can_key_call_resolved_model_checks_keys_with_a_stored_config(monkeypatch, config):
+    """A non-empty config must not switch off the key's model list."""
+    valid_token = UserAPIKeyAuth(api_key="sk-config", models=["gpt-4o-mini"], config=config)
+
+    with pytest.raises(ProxyException) as exc:
+        await _call_resolved_model_check(monkeypatch, model="gpt-4o", valid_token=valid_token)
+    assert exc.value.type == ProxyErrorTypes.key_model_access_denied
+
+    await _call_resolved_model_check(monkeypatch, model="gpt-4o-mini", valid_token=valid_token)
+
+
 async def _common_checks_for_project_key(store_fields, project_object, project_permission):
     from fastapi import Request
 

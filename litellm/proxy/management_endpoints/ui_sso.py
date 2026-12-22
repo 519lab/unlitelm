@@ -2901,9 +2901,11 @@ class SSOAuthenticationHandler:
                 data=team_request,
                 # params used for Audit Logging
                 http_request=Request(scope={"type": "http", "method": "POST"}),
+                # The request holds only the operator's own default_team_params, so it runs as a proxy admin
                 user_api_key_dict=UserAPIKeyAuth(
                     token="",
                     key_alias=f"litellm.{MicrosoftSSOHandler.__name__}",
+                    user_role=LitellmUserRoles.PROXY_ADMIN,
                 ),
             )
         except Exception as e:
