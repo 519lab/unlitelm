@@ -9,6 +9,12 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- Security: the Gemini managed agents routes (`/v1beta/agents`) let any key holder choose the host the proxy sent the request to, by putting `api_base` inside `litellm_params_template`, which was unpacked after the request body had been checked (upstream advisory GHSA-mr5r-2ffj-28wp). These routes now refuse destination fields with a 400, for admins too and even when `allow_client_side_credentials` is on. To use another Gemini host, set `GEMINI_API_BASE` on the proxy (#236)
+- Security: a SAP service key sent as `api_key`, or in a forwarded `x-api-key` header, names its own hosts, so any key holder could use one to send proxy requests anywhere and read the reply in the error (upstream advisory GHSA-xxg4-3v2c-w2vc). An `api_key` that is a JSON object is now refused with a 401 unless `general_settings.allow_client_side_credentials` is `true`. Service keys configured on a deployment are unaffected (#236)
+- Security: a config-file pass-through endpoint with `auth: "true"` in quotes, `"yes"` or `1` accepted requests without a key (upstream advisory GHSA-f67f-9557-458c). Those values now require one. When several entries share a path, each request follows the entry for its own method (#236)
+- Security: the Langfuse pass-through followed redirects to internal addresses when a key or team sets its own `langfuse_host` (upstream advisory GHSA-3j2q-w3f4-h3qp). Redirects from such a host are now returned to the caller instead of followed, so set `langfuse_host` to the final URL (#236)
+
 ## [3.1.7] - 2026-12-22
 
 ### Fixed
