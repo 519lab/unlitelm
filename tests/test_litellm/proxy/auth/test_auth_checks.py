@@ -4839,3 +4839,59 @@ async def test_project_vector_store_allowlist_rejects_other_stores(store_fields,
 
     assert exc_info.value.type == ProxyErrorTypes.project_vector_store_access_denied
     assert exc_info.value.code == "401"
+
+
+_REQUESTS_NAMING_A_STORE = {
+    "vector-store-ids": lambda store: {"vector_store_ids": [store]},
+    "file-search-tool": lambda store: {"tools": [{"type": "file_search", "vector_store_ids": [store]}]},
+    "rag-query": lambda store: {"retrieval_config": {"vector_store_id": store}},
+}
+
+
+async def _vector_store_check(owner, request_body, registry):
+    from litellm.proxy.auth.auth_checks import vector_store_access_check
+
+    prisma = MagicMock()
+    prisma.db.litellm_objectpermissiontable.find_unique = AsyncMock(
+        return_value=LiteLLM_ObjectPermissionTable(object_permission_id="perm-1", vector_stores=["store-allowed"])
+    )
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", prisma),
+        patch("litellm.vector_store_registry", registry),
+    ):
+        return await vector_store_access_check(
+            request_body=request_body,
+            team_object=LiteLLM_TeamTable(team_id="team-1", object_permission_id="perm-1") if owner == "team" else None,
+            valid_token=UserAPIKeyAuth(
+                token="test-token",
+                object_permission_id="perm-1" if owner == "key" else None,
+                project_id="project-1" if owner == "project" else None,
+            ),
+            project_object=_project() if owner == "project" else None,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry", [VectorStoreRegistry(vector_stores=[]), None], ids=["registry", "no-registry"])
+@pytest.mark.parametrize("naming", _REQUESTS_NAMING_A_STORE)
+@pytest.mark.parametrize("owner", ["key", "team", "project"])
+async def test_vector_store_lists_apply_however_the_store_is_named(owner, naming, registry):
+    name_store = _REQUESTS_NAMING_A_STORE[naming]
+
+    assert await _vector_store_check(owner, name_store("store-allowed"), registry) is True
+
+    with pytest.raises(ProxyException) as exc_info:
+        await _vector_store_check(owner, name_store("store-denied"), registry)
+    assert exc_info.value.type == f"{owner}_vector_store_access_denied"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        {"tools": "not-a-list", "vector_store_ids": None, "retrieval_config": "not-a-dict"},
+        {"tools": [None, {"type": "file_search", "vector_store_ids": None}], "retrieval_config": {}},
+    ],
+)
+async def test_vector_store_check_without_registry_ignores_malformed_fields(request_body):
+    assert await _vector_store_check("key", request_body, None) is True

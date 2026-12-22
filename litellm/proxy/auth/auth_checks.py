@@ -13,6 +13,8 @@ import asyncio
 import math
 import re
 import time
+from collections.abc import Sequence
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Dict, Final, List, Literal, Optional, Type, Union, cast
 
 from fastapi import HTTPException, Request, status
@@ -4459,17 +4461,35 @@ def _is_wildcard_pattern(allowed_model_pattern: str) -> bool:
     return "*" in allowed_model_pattern
 
 
-def _project_checked_vector_store_ids(request_body: dict, vector_store_ids_to_run: list[str]) -> list[str]:
-    """Add the store a RAG query names in its retrieval config to the ones named elsewhere in the request."""
+def _listed_vector_store_ids(source: object) -> tuple[str, ...]:
+    store_ids = source.get("vector_store_ids") if isinstance(source, dict) else None
+    return tuple(store_id for store_id in store_ids if isinstance(store_id, str)) if isinstance(store_ids, list) else ()
+
+
+def _requested_vector_store_ids(request_body: dict[str, object]) -> tuple[str, ...]:
+    """
+    The vector stores a request names, whether or not a vector store registry is loaded.
+
+    A RAG query names its store in `retrieval_config`, not in `vector_store_ids` or a tool.
+    """
+    tools = request_body.get("tools")
+    listed_ids = (
+        litellm.vector_store_registry.get_vector_store_ids_to_run(non_default_params=request_body, tools=tools)
+        if litellm.vector_store_registry is not None
+        else chain.from_iterable(
+            _listed_vector_store_ids(source) for source in (request_body, *(tools if isinstance(tools, list) else ()))
+        )
+    )
     retrieval_config = request_body.get("retrieval_config")
     rag_store_id = retrieval_config.get("vector_store_id") if isinstance(retrieval_config, dict) else None
-    return [*vector_store_ids_to_run, rag_store_id] if isinstance(rag_store_id, str) else vector_store_ids_to_run
+    rag_ids = (rag_store_id,) if isinstance(rag_store_id, str) and rag_store_id else ()
+    return tuple(dict.fromkeys((*(listed_ids or ()), *rag_ids)))
 
 
 async def _check_project_vector_store_access(
     project_id: str,
     project_object: LiteLLM_ProjectTableCachedObj | None,
-    vector_store_ids_to_run: list[str],
+    vector_store_ids_to_run: Sequence[str],
     prisma_client: PrismaClient,
 ) -> None:
     """Apply the project's vector store list, denying access when it cannot be loaded."""
@@ -4517,14 +4537,8 @@ async def vector_store_access_check(
         verbose_proxy_logger.debug("Prisma client not found, skipping vector store access check")
         return True
 
-    if litellm.vector_store_registry is None:
-        verbose_proxy_logger.debug("Vector store registry not found, skipping vector store access check")
-        return True
-
-    vector_store_ids_to_run = litellm.vector_store_registry.get_vector_store_ids_to_run(
-        non_default_params=request_body, tools=request_body.get("tools", None)
-    )
-    if vector_store_ids_to_run is None:
+    vector_store_ids_to_run = _requested_vector_store_ids(request_body)
+    if not vector_store_ids_to_run:
         verbose_proxy_logger.debug("Vector store to run not found, skipping vector store access check")
         return True
 
@@ -4557,20 +4571,18 @@ async def vector_store_access_check(
 
     # Check if the project can access the vector store
     if valid_token is not None and valid_token.project_id is not None:
-        project_vector_store_ids = _project_checked_vector_store_ids(request_body, vector_store_ids_to_run)
-        if project_vector_store_ids:
-            await _check_project_vector_store_access(
-                project_id=valid_token.project_id,
-                project_object=project_object,
-                vector_store_ids_to_run=project_vector_store_ids,
-                prisma_client=prisma_client,
-            )
+        await _check_project_vector_store_access(
+            project_id=valid_token.project_id,
+            project_object=project_object,
+            vector_store_ids_to_run=vector_store_ids_to_run,
+            prisma_client=prisma_client,
+        )
     return True
 
 
 def _can_object_call_vector_stores(
     object_type: Literal["key", "team", "org", "project"],
-    vector_store_ids_to_run: List[str],
+    vector_store_ids_to_run: Sequence[str],
     object_permissions: Optional[LiteLLM_ObjectPermissionTable],
 ):
     """
