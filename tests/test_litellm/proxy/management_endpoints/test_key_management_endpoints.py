@@ -15497,3 +15497,33 @@ async def test_bulk_update_team_keys_blocks_guardrail_opt_outs(monkeypatch, meta
     assert response.successful_updates == []
     assert "Only proxy admins" in response.failed_updates[0].failed_reason
     mock.update_data.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [{"disable_global_guardrails": True}, {"opted_out_global_guardrails": ["pii"]}])
+async def test_bulk_update_team_keys_accepts_resent_stored_guardrail_opt_outs(monkeypatch, metadata):
+    """An opt-out a proxy admin already stored is not a new one when a team admin sends it back."""
+    from litellm.proxy.management_endpoints.key_management_endpoints import bulk_update_team_keys
+    from litellm.types.proxy.management_endpoints.key_management_endpoints import (
+        BulkUpdateTeamKeysRequest,
+        KeyUpdateFields,
+    )
+
+    stored_key = _make_team_key("tok-a").model_copy(update={"metadata": metadata})
+    mock = _setup_team_keys_mocks(
+        monkeypatch,
+        find_many=[stored_key],
+        update_data=AsyncMock(return_value={"data": _updated({"metadata": metadata})}),
+    )
+
+    response = await bulk_update_team_keys(
+        data=BulkUpdateTeamKeysRequest(
+            team_id="team-abc", all_keys_in_team=True, update_fields=KeyUpdateFields(metadata=metadata)
+        ),
+        user_api_key_dict=_internal_user(),
+        litellm_changed_by=None,
+    )
+
+    assert response.failed_updates == []
+    assert len(response.successful_updates) == 1
+    mock.update_data.assert_awaited_once()
