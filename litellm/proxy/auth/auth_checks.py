@@ -4218,6 +4218,17 @@ async def get_project_object(
     return project_obj
 
 
+async def delete_cached_project_object(
+    project_id: str,
+    object_permission_id: str | None,
+    user_api_key_cache: UserApiKeyCache,
+) -> None:
+    """Drop a changed project and its permissions, which would otherwise stay in force until their TTL ends."""
+    await user_api_key_cache.async_delete_cache(key=f"project_id:{project_id}")
+    if object_permission_id is not None:
+        await user_api_key_cache.async_delete_cache(key=f"object_permission_id:{object_permission_id}")
+
+
 async def _organization_max_budget_check(
     valid_token: Optional[UserAPIKeyAuth],
     team_object: Optional[LiteLLM_TeamTable],
