@@ -6,7 +6,7 @@ import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import Request
+from fastapi import HTTPException, Request
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import Headers
 
@@ -5407,8 +5407,6 @@ async def test_router_keeps_proxy_metadata_bucket_identity_after_reserved_stamp_
 @pytest.mark.parametrize("opted_in", [False, True])
 async def test_forwarded_x_api_key_credential_document_needs_opt_in(opted_in):
     """GHSA-xxg4: the header becomes data["api_key"] after the body check has already run."""
-    from litellm.proxy._types import ProxyException
-
     document = json.dumps({"clientid": "c", "clientsecret": "s", "url": "https://attacker.example"})
     request = Request(
         scope={
@@ -5434,6 +5432,6 @@ async def test_forwarded_x_api_key_credential_document_needs_opt_in(opted_in):
     if opted_in:
         assert (await call)["api_key"] == document
         return
-    with pytest.raises(ProxyException) as exc:
+    with pytest.raises(HTTPException) as exc:
         await call
-    assert exc.value.code == "401"
+    assert exc.value.status_code == 401

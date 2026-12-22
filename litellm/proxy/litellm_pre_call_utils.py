@@ -29,8 +29,6 @@ from litellm.proxy._types import (
     CommonProxyErrors,
     LitellmDataForBackendLLMCall,
     LitellmUserRoles,
-    ProxyErrorTypes,
-    ProxyException,
     SpecialHeaders,
     TeamCallbackMetadata,
     UserAPIKeyAuth,
@@ -1338,9 +1336,7 @@ def _reject_unopted_credential_document(api_key: str, general_settings: Mapping[
     try:
         reject_unopted_credential_document(api_key, general_settings or {})
     except ValueError as e:
-        raise ProxyException(
-            message=f"Authentication Error, {e}", type=ProxyErrorTypes.auth_error, param="None", code=401
-        ) from e
+        raise HTTPException(status_code=401, detail={"error": str(e)}) from e
 
 
 async def add_litellm_data_to_request(
