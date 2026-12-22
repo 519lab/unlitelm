@@ -15301,3 +15301,37 @@ async def test_ownerless_key_can_read_its_own_info_by_plaintext_key(monkeypatch)
     )
 
     assert result["key"] == plaintext_key
+
+
+@pytest.mark.parametrize("optimize", [0, 1, 2])
+def test_common_key_access_checks_rejects_another_users_id_at_every_optimize_level(optimize):
+    """python -O strips assert statements, so the ownership check must not be one."""
+    from litellm.proxy.management_endpoints import key_management_endpoints
+
+    namespace = dict(vars(key_management_endpoints))
+    source = "\n\n".join(
+        inspect.getsource(function)
+        for function in (
+            key_management_endpoints._is_allowed_to_make_key_request,
+            key_management_endpoints.common_key_access_checks,
+        )
+    )
+    exec(compile(source, "<optimized>", "exec", optimize=optimize), namespace)
+
+    def check(caller, user_id):
+        return namespace["common_key_access_checks"](
+            user_api_key_dict=caller,
+            data=GenerateKeyRequest(user_id=user_id),
+            llm_router=None,
+            premium_user=True,
+        )
+
+    member = UserAPIKeyAuth(user_id="member", user_role=LitellmUserRoles.INTERNAL_USER)
+    with pytest.raises(HTTPException) as exc:
+        check(member, "someone-else")
+    assert exc.value.status_code == 403
+    assert "User can only create keys for themselves" in exc.value.detail
+
+    assert check(member, "member") is True
+    admin = UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.PROXY_ADMIN)
+    assert check(admin, "someone-else") is True
