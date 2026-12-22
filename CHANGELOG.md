@@ -9,7 +9,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
-## [3.1.6] - 2026-12-20
+## [3.1.6] - 2026-12-22
 
 ### Fixed
 - Pass-through, LLM provider pass-through and RAG ingest routes now match the `Content-Type` media type case-insensitively, as auth already did, so a header such as `Application/JSON` or `Multipart/Form-Data` no longer sends the body down a different parsing branch than the one auth checked. Hardening related to upstream advisory GHSA-6g5v-v6mm-qqfv, which this fork was not affected by
@@ -18,6 +18,10 @@ release a version is based on is the `version` in `pyproject.toml`.
 - Bump asgiref,diskcache,filelock,google-auth,google-resumable-media,platformdirs,pyparsing,python-socketio,resend,tqdm,urllib3 (lockfile-only) (c97806f)
 - Bump the wolfi base image for the glibc fixes (803bcc8)
 - Bump click,ddtrace,markdown-it-py,mlflow,mlflow-skinny,mlflow-tracing,python-multipart,types-cffi (lockfile-only) (7dc7aed)
+- Bump litellm in /cookbook/litellm-ollama-docker-image from 1.100.4 to 1.109.0 (b103b8f)
+- Bump papaparse from 5.5.3 to 5.7.1 in /ui/litellm-dashboard (8a4c396)
+- Bump parse5 from 8.0.1 to 8.1.1 in the dashboard (40bca61)
+- Bump docutils from 0.22.4 to 0.23.2 (3addbbd)
 
 ## [3.1.5] - 2026-12-16
 
