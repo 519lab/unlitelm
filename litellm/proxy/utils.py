@@ -6098,7 +6098,9 @@ async def get_available_models_for_user(
         List of model names available to the user
     """
     from litellm.proxy.auth.auth_checks import get_team_object
+    from litellm.proxy._types import user_api_key_has_admin_view
     from litellm.proxy.auth.model_checks import (
+        filter_models_by_key_owner,
         get_complete_model_list,
         get_key_models,
         get_team_models,
@@ -6159,6 +6161,23 @@ async def get_available_models_for_user(
         only_model_access_groups=only_model_access_groups,
         team_id=effective_team_id,
     )
+
+    # A personal key without its own model list inherits its owner's model access
+    if (
+        prisma_client is not None
+        and user_api_key_dict.api_key is not None
+        and user_api_key_dict.user_id is not None
+        and effective_team_id is None
+        and not key_models
+        and not team_models
+        and not user_api_key_has_admin_view(user_api_key_dict)
+    ):
+        return await filter_models_by_key_owner(
+            models=all_models,
+            user_api_key_dict=user_api_key_dict,
+            prisma_client=prisma_client,
+            llm_router=llm_router,
+        )
 
     return all_models
 
