@@ -45,6 +45,7 @@ from litellm.litellm_core_utils.logging_utils import track_llm_api_timing
 from litellm.litellm_core_utils.request_timeout_resolver import (
     get_configured_request_timeout,
 )
+from litellm.llms.custom_httpx.retry_client_stream import close_client, close_client_with_response
 from litellm.types.llms.custom_http import *
 
 if TYPE_CHECKING:
@@ -614,14 +615,14 @@ class AsyncHTTPHandler:
         content: Any = None,
     ):
         start_time = time.time()
-        try:
-            if timeout is None:
-                timeout = self.timeout
+        if timeout is None:
+            timeout = self.timeout
 
-            # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
-            request_data, request_content = _prepare_request_data_and_content(data, content)
+        # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
+        request_data, request_content = _prepare_request_data_and_content(data, content)
 
-            req = self.client.build_request(
+        def build_request(client: httpx.AsyncClient) -> httpx.Request:
+            return client.build_request(
                 "POST",
                 url,
                 data=request_data,
@@ -632,24 +633,14 @@ class AsyncHTTPHandler:
                 files=files,
                 content=request_content,
             )
-            response = await self.client.send(req, stream=stream)
+
+        try:
+            response = await self.client.send(build_request(self.client), stream=stream)
             response.raise_for_status()
             return response
-        except (httpx.RemoteProtocolError, httpx.ConnectError):
-            # Retry the request with a new session if there is a connection error
-            new_client = self.create_client(timeout=timeout, event_hooks=self.event_hooks)
-            try:
-                return await self.single_connection_post_request(
-                    url=url,
-                    client=new_client,
-                    data=data,
-                    json=json,
-                    params=params,
-                    headers=headers,
-                    stream=stream,
-                )
-            finally:
-                await new_client.aclose()
+        except httpx.ConnectError:
+            # Any later failure may mean the server already acted on the request, so it is not sent again
+            return await self._resend_on_new_client(build_request, timeout=timeout, stream=stream)
         except httpx.TimeoutException as e:
             end_time = time.time()
             time_delta = round(end_time - start_time, 3)
@@ -681,14 +672,14 @@ class AsyncHTTPHandler:
         stream: bool = False,
         content: Any = None,
     ):
-        try:
-            if timeout is None:
-                timeout = self.timeout
+        if timeout is None:
+            timeout = self.timeout
 
-            # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
-            request_data, request_content = _prepare_request_data_and_content(data, content)
+        # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
+        request_data, request_content = _prepare_request_data_and_content(data, content)
 
-            req = self.client.build_request(
+        def build_request(client: httpx.AsyncClient) -> httpx.Request:
+            return client.build_request(
                 "PUT",
                 url,
                 data=request_data,
@@ -698,24 +689,13 @@ class AsyncHTTPHandler:
                 timeout=timeout,
                 content=request_content,  # type: ignore
             )
-            response = await self.client.send(req)
+
+        try:
+            response = await self.client.send(build_request(self.client))
             response.raise_for_status()
             return response
         except (httpx.RemoteProtocolError, httpx.ConnectError):
-            # Retry the request with a new session if there is a connection error
-            new_client = self.create_client(timeout=timeout, event_hooks=self.event_hooks)
-            try:
-                return await self.single_connection_post_request(
-                    url=url,
-                    client=new_client,
-                    data=data,
-                    json=json,
-                    params=params,
-                    headers=headers,
-                    stream=stream,
-                )
-            finally:
-                await new_client.aclose()
+            return await self._resend_on_new_client(build_request, timeout=timeout, stream=stream)
         except httpx.TimeoutException as e:
             headers = {}
             error_response = getattr(e, "response", None)
@@ -745,14 +725,14 @@ class AsyncHTTPHandler:
         stream: bool = False,
         content: Any = None,
     ):
-        try:
-            if timeout is None:
-                timeout = self.timeout
+        if timeout is None:
+            timeout = self.timeout
 
-            # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
-            request_data, request_content = _prepare_request_data_and_content(data, content)
+        # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
+        request_data, request_content = _prepare_request_data_and_content(data, content)
 
-            req = self.client.build_request(
+        def build_request(client: httpx.AsyncClient) -> httpx.Request:
+            return client.build_request(
                 "PATCH",
                 url,
                 data=request_data,
@@ -762,24 +742,14 @@ class AsyncHTTPHandler:
                 timeout=timeout,
                 content=request_content,  # type: ignore
             )
-            response = await self.client.send(req)
+
+        try:
+            response = await self.client.send(build_request(self.client))
             response.raise_for_status()
             return response
-        except (httpx.RemoteProtocolError, httpx.ConnectError):
-            # Retry the request with a new session if there is a connection error
-            new_client = self.create_client(timeout=timeout, event_hooks=self.event_hooks)
-            try:
-                return await self.single_connection_post_request(
-                    url=url,
-                    client=new_client,
-                    data=data,
-                    json=json,
-                    params=params,
-                    headers=headers,
-                    stream=stream,
-                )
-            finally:
-                await new_client.aclose()
+        except httpx.ConnectError:
+            # Any later failure may mean the server already acted on the request, so it is not sent again
+            return await self._resend_on_new_client(build_request, timeout=timeout, stream=stream)
         except httpx.TimeoutException as e:
             headers = {}
             error_response = getattr(e, "response", None)
@@ -809,14 +779,14 @@ class AsyncHTTPHandler:
         stream: bool = False,
         content: Any = None,
     ):
-        try:
-            if timeout is None:
-                timeout = self.timeout
+        if timeout is None:
+            timeout = self.timeout
 
-            # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
-            request_data, request_content = _prepare_request_data_and_content(data, content)
+        # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
+        request_data, request_content = _prepare_request_data_and_content(data, content)
 
-            req = self.client.build_request(
+        def build_request(client: httpx.AsyncClient) -> httpx.Request:
+            return client.build_request(
                 "DELETE",
                 url,
                 data=request_data,
@@ -826,60 +796,35 @@ class AsyncHTTPHandler:
                 timeout=timeout,
                 content=request_content,  # type: ignore
             )
-            response = await self.client.send(req, stream=stream)
+
+        try:
+            response = await self.client.send(build_request(self.client), stream=stream)
             response.raise_for_status()
             return response
         except (httpx.RemoteProtocolError, httpx.ConnectError):
-            # Retry the request with a new session if there is a connection error
-            new_client = self.create_client(timeout=timeout, event_hooks=self.event_hooks)
-            try:
-                return await self.single_connection_post_request(
-                    url=url,
-                    client=new_client,
-                    data=data,
-                    json=json,
-                    params=params,
-                    headers=headers,
-                    stream=stream,
-                )
-            finally:
-                await new_client.aclose()
+            return await self._resend_on_new_client(build_request, timeout=timeout, stream=stream)
         except httpx.HTTPStatusError as e:
             await _raise_masked_async_error(e, stream)
         except Exception as e:
             raise e
 
-    async def single_connection_post_request(
+    async def _resend_on_new_client(
         self,
-        url: str,
-        client: httpx.AsyncClient,
-        data: Optional[Union[dict, str, bytes]] = None,  # type: ignore
-        json: Optional[dict] = None,
-        params: Optional[dict] = None,
-        headers: Optional[dict] = None,
-        stream: bool = False,
-        content: Any = None,
-    ):
-        """
-        Making POST request for a single connection client.
-
-        Used for retrying connection client errors.
-        """
-        # Prepare data/content parameters to prevent httpx DeprecationWarning (memory leak fix)
-        request_data, request_content = _prepare_request_data_and_content(data, content)
-
-        req = client.build_request(
-            "POST",
-            url,
-            data=request_data,
-            json=json,
-            params=params,
-            headers=headers,
-            content=request_content,  # type: ignore
-        )
-        response = await client.send(req, stream=stream)
-        response.raise_for_status()
-        return response
+        build_request: Callable[[httpx.AsyncClient], httpx.Request],
+        timeout: float | httpx.Timeout | None,
+        stream: bool,
+    ) -> httpx.Response:
+        client = self.create_client(timeout=timeout, event_hooks=self.event_hooks)
+        try:
+            response = await client.send(build_request(client), stream=stream)
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                await _raise_masked_async_error(e, stream)
+        except BaseException:
+            await close_client(client)
+            raise
+        return await close_client_with_response(response, client)
 
     def __del__(self) -> None:
         try:
