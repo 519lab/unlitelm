@@ -14,3 +14,8 @@ ignore:
       name: litellm
       type: python
     reason: vertex_ai_credentials arbitrary file read; the upstream fix (the alias added to the request-body blocklist, 1.95.0) is already on the fork via f4dc7555fb, so the version bump the advisory asks for does not apply
+  - vulnerability: GHSA-237m-2qxv-ww7c
+    package:
+      name: litellm
+      type: python
+    reason: Semantic cache tenant isolation bypass; the upstream fix (16db51e2cf, 1.101.0) is on the fork via d915c9ba64 (#141), which scopes the cache by litellm_metadata identity too, so the version bump the advisory asks for does not apply
