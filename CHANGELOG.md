@@ -9,7 +9,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
-## [3.1.8] - 2026-12-23
+## [3.1.8] - 2026-12-25
 
 ### Fixed
 - `/organization/member_add` accepts `user_email`; it always answered 500. A new address creates the user. Only a proxy admin can add an existing user this way, so an organization admin gets 403 and should send `user_id`. An address shared by several users answers 400 (#248)
@@ -19,6 +19,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ### Dependencies
 - Bump geventhttpclient,soupsieve,types-cffi (lockfile-only) (7e85bc7)
+- Bump apscheduler,hyperframe,mlflow,mlflow-skinny,mlflow-tracing (lockfile-only) (8b35573)
 
 ## [3.1.7] - 2026-12-22
 
