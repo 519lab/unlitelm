@@ -906,6 +906,7 @@ async def organization_member_add(
                 member=member,
                 organization_id=data.organization_id,
                 prisma_client=prisma_client,
+                may_match_email=user_api_key_dict.user_role == LitellmUserRoles.PROXY_ADMIN,
             )
 
             updated_users.append(updated_user)
@@ -1162,6 +1163,7 @@ async def add_member_to_organization(
     member: OrgMember,
     organization_id: str,
     prisma_client: PrismaClient,
+    may_match_email: bool = False,
 ) -> Tuple[LiteLLM_UserTable, LiteLLM_OrganizationMembershipTable]:
     """
     Add a member to an organization
@@ -1169,30 +1171,44 @@ async def add_member_to_organization(
     - Checks if member.user_id or member.user_email is in LiteLLM_UserTable
     - If not found, create a new user in LiteLLM_UserTable
     - Add user to organization in LiteLLM_OrganizationMembership
+
+    may_match_email lets the caller add an existing user by email, which is kept to proxy admins
     """
 
     try:
         user_object: Optional[LiteLLM_UserTable] = None
         existing_user_id_row = None
-        existing_user_email_row = None
         ## Check if user exists in LiteLLM_UserTable - user exists - either the user_id or user_email is in LiteLLM_UserTable
         if member.user_id is not None:
             existing_user_id_row = await UserRepository(prisma_client).table.find_unique(
                 where={"user_id": member.user_id}
             )
 
-        if existing_user_id_row is None and member.user_email is not None:
-            try:
-                existing_user_email_row = await UserRepository(prisma_client).table.find_unique(
-                    where={"user_email": member.user_email}
-                )
-            except Exception as e:
-                raise ValueError(
-                    f"Potential NON-Existent or Duplicate user email in DB: Error finding a unique instance of user_email={member.user_email} in LiteLLM_UserTable.: {e}"
-                )
+        # user_email has no unique constraint, so Prisma rejects it in find_unique
+        users_with_email = (
+            await UserRepository(prisma_client).table.find_many(where={"user_email": member.user_email}, take=2)
+            if existing_user_id_row is None and member.user_email is not None
+            else ()
+        )
+        if users_with_email and not may_match_email:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "Only a proxy admin can add an existing user by email. Use 'user_id' instead."},
+            )
+        if len(users_with_email) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "Multiple users with this email found in db. Please use 'user_id' instead."},
+            )
+        if member.user_id is not None and users_with_email:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": f"user_email={member.user_email} belongs to a user other than {member.user_id}"},
+            )
 
+        existing_user = existing_user_id_row or next(iter(users_with_email), None)
         ## If user does not exist, create a new user
-        if existing_user_id_row is None and existing_user_email_row is None:
+        if existing_user is None:
             # Create a new user - since user does not exist
             user_id: str = member.user_id or str(uuid.uuid4())
             new_user_defaults = get_new_internal_user_defaults(
@@ -1203,20 +1219,8 @@ async def add_member_to_organization(
             _returned_user = await prisma_client.insert_data(data=new_user_defaults, table_name="user")  # type: ignore
             if _returned_user is not None:
                 user_object = LiteLLM_UserTable(**_returned_user.model_dump())
-        elif existing_user_email_row is not None and len(existing_user_email_row) > 1:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "Multiple users with this email found in db. Please use 'user_id' instead."},
-            )
-        elif existing_user_email_row is not None:
-            user_object = LiteLLM_UserTable(**existing_user_email_row.model_dump())
-        elif existing_user_id_row is not None:
-            user_object = LiteLLM_UserTable(**existing_user_id_row.model_dump())
         else:
-            raise HTTPException(
-                status_code=404,
-                detail={"error": f"User not found for user_id={member.user_id} and user_email={member.user_email}"},
-            )
+            user_object = LiteLLM_UserTable(**existing_user.model_dump())
 
         if user_object is None:
             raise ValueError(
@@ -1234,5 +1238,7 @@ async def add_member_to_organization(
         organization_membership = LiteLLM_OrganizationMembershipTable(**_organization_membership.model_dump())
         return user_object, organization_membership
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise ValueError(f"Error adding member={member} to organization={organization_id}: {e}")
