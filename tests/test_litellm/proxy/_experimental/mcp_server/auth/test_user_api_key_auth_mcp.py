@@ -6131,3 +6131,39 @@ class TestMCPDcrBridgeDelegateAdmission:
                     route="/mcp/bridge_delegate_server",
                 )
         assert exc_info.value.status_code == 500
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "custom_auth, common_checks, team_row, expected",
+    [
+        (True, False, None, ["read_file"]),
+        (True, False, RuntimeError("connection pool timeout"), []),
+        (True, True, None, []),
+        (False, False, None, []),
+    ],
+)
+async def test_unknown_team_from_custom_auth_keeps_only_the_keys_own_tools(
+    custom_auth, common_checks, team_row, expected
+):
+    """Only a custom auth may name a team the proxy does not have, and only when the database confirms it is absent."""
+    from litellm.proxy._types import LiteLLM_ObjectPermissionTable
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.utils import ProxyLogging
+
+    auth = UserAPIKeyAuth(api_key="test-key", team_id=f"external-{custom_auth}-{common_checks}-{team_row}")
+    auth.object_permission = LiteLLM_ObjectPermissionTable(
+        object_permission_id="permission-1", mcp_tool_permissions={"server-a": ["read_file"]}
+    )
+    prisma_client = MagicMock()
+    prisma_client.db.litellm_teamtable.find_unique = AsyncMock(side_effect=[team_row])
+
+    cache = UserApiKeyCache()
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", prisma_client),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", cache),
+        patch("litellm.proxy.proxy_server.proxy_logging_obj", ProxyLogging(user_api_key_cache=cache)),
+        patch("litellm.proxy.proxy_server.user_custom_auth", AsyncMock() if custom_auth else None),
+        patch("litellm.proxy.proxy_server.general_settings", {"custom_auth_run_common_checks": common_checks}),
+    ):
+        assert await MCPRequestHandler.get_allowed_tools_for_server("server-a", auth) == expected

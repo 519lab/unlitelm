@@ -1848,6 +1848,16 @@ async def _get_team_object_from_db(team_id: str, prisma_client: PrismaClient):
     return await TeamRepository(prisma_client).table.find_unique(where={"team_id": team_id})
 
 
+class TeamNotFoundError(HTTPException):
+    """The database answered and has no such team, as opposed to a lookup that failed."""
+
+    def __init__(self, team_id: str) -> None:
+        super().__init__(
+            status_code=404,
+            detail={"error": f"Team doesn't exist in db. Team={team_id}. Create team via `/team/new` call."},
+        )
+
+
 async def _get_team_object_from_user_api_key_cache(
     team_id: str,
     prisma_client: PrismaClient,
@@ -1870,7 +1880,7 @@ async def _get_team_object_from_user_api_key_cache(
         response = None
 
     if response is None:
-        raise Exception
+        raise TeamNotFoundError(team_id) if should_check_db else Exception
 
     _response = LiteLLM_TeamTableCachedObj(**response.dict())
 
@@ -1984,6 +1994,8 @@ async def get_team_object(
             key=key,
             team_id_upsert=team_id_upsert,
         )
+    except TeamNotFoundError:
+        raise
     except Exception:
         raise HTTPException(
             status_code=404,
