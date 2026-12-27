@@ -1791,6 +1791,34 @@ class JWTAuthManager:
         admin_result["team_object"] = team_object
 
     @staticmethod
+    async def _get_existing_user(
+        user_id: str | None,
+        user_email: str | None,
+        prisma_client: PrismaClient | None,
+        user_api_key_cache: UserApiKeyCache,
+        parent_otel_span: Span | None,
+        proxy_logging_obj: ProxyLogging,
+    ) -> LiteLLM_UserTable | None:
+        """The stored user behind a token whose scope makes it an admin. Such a token needs no user row, so a
+        missing one is not an error and is never created."""
+        if user_id is None or prisma_client is None:
+            return None
+        try:
+            return await get_user_object(
+                user_id=user_id,
+                prisma_client=prisma_client,
+                user_api_key_cache=user_api_key_cache,
+                user_id_upsert=False,
+                parent_otel_span=parent_otel_span,
+                proxy_logging_obj=proxy_logging_obj,
+                sso_user_id=user_id,
+                user_email=user_email,
+            )
+        except ValueError as e:
+            verbose_proxy_logger.debug("JWT Auth: no stored user for admin token: %s", e)
+            return None
+
+    @staticmethod
     async def _resolve_single_team_fallback(
         user_object: Optional[LiteLLM_UserTable],
         user_id: Optional[str],
@@ -2076,6 +2104,14 @@ class JWTAuthManager:
                 route=route,
                 request_headers=request_headers,
                 jwt_handler=jwt_handler,
+                prisma_client=prisma_client,
+                user_api_key_cache=user_api_key_cache,
+                parent_otel_span=parent_otel_span,
+                proxy_logging_obj=proxy_logging_obj,
+            )
+            admin_result["user_object"] = await JWTAuthManager._get_existing_user(
+                user_id=user_id,
+                user_email=None if valid_user_email is False else user_email,
                 prisma_client=prisma_client,
                 user_api_key_cache=user_api_key_cache,
                 parent_otel_span=parent_otel_span,

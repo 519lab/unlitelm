@@ -711,3 +711,34 @@ async def test_stale_team_marker_on_admin_unblocked_key_does_not_reblock_it():
 
     assert admin_unblocked_key.blocked is False
     assert admin_unblocked_key.metadata == {"note": "keep"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+@pytest.mark.parametrize("active", [False, True])
+async def test_scim_status_change_drops_the_cached_user(method, active):
+    """Auth reads the user from the cache, so a stale copy would keep the old status."""
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+
+    user_id = "scim-cache-user"
+    before, after = (
+        LiteLLM_UserTable(user_id=user_id, user_email="x@example.com", teams=[], metadata={"scim_active": value})
+        for value in (not active, active)
+    )
+    client, _ = _build_prisma_with_keys([], mock_user=before, updated_user=after)
+    cache = UserApiKeyCache()
+    await cache.async_set_cache(key=user_id, value=before, model_type=LiteLLM_UserTable)
+
+    with (
+        patch("litellm.proxy.proxy_server.prisma_client", client),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", cache),
+        patch("litellm.proxy.proxy_server.proxy_logging_obj", None),
+    ):
+        if method == "PUT":
+            payload = SCIMUser.model_validate(_build_put_user_payload(user_id, active=active))
+            await update_user(user_id=user_id, user=payload)
+        else:
+            operation = SCIMPatchOperation(op="replace", path="active", value=active)
+            await patch_user(user_id=user_id, patch_ops=SCIMPatchOp(Operations=[operation]))
+
+    assert await cache.async_get_cache(key=user_id, model_type=LiteLLM_UserTable) is None

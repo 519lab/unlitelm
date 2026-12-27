@@ -9,6 +9,9 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- Security: a user deactivated through SCIM is now refused when they sign in with a JWT, proxy admins included. Only their virtual keys were blocked, so their JWT still worked and could create new keys. They get 401 until they are reactivated. A status change takes effect at the latest when the cached user expires, 60 seconds by default (ports https://github.com/BerriAI/litellm/pull/42064, #258)
+
 ## [3.1.8] - 2026-12-25
 
 ### Fixed

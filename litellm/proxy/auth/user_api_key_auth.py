@@ -1038,6 +1038,10 @@ def _ensure_parent_otel_span_on_request_state(request: Request) -> None:
     request.state.parent_otel_span = parent_otel_span
 
 
+def _is_deactivated_via_scim(user: LiteLLM_UserTable | None) -> bool:
+    return user is not None and isinstance(user.metadata, dict) and user.metadata.get("scim_active") is False
+
+
 async def _user_api_key_auth_builder(
     request: Request,
     api_key: str,
@@ -1260,6 +1264,12 @@ async def _user_api_key_auth_builder(
                     org_id = result["org_id"]
                     team_membership: Optional[LiteLLM_TeamMembership] = result.get("team_membership", None)
                     jwt_claims = result.get("jwt_claims", None)
+
+                    if _is_deactivated_via_scim(user_object):
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail=f"User={user_id} has been deactivated via SCIM.",
+                        )
 
                     if is_proxy_admin:
                         # Proxy admins authenticate via auth_builder (full
@@ -1725,11 +1735,7 @@ async def _user_api_key_auth_builder(
                     )
                     user_obj = None
 
-                if (
-                    user_obj is not None
-                    and isinstance(user_obj.metadata, dict)
-                    and user_obj.metadata.get("scim_active") is False
-                ):
+                if _is_deactivated_via_scim(user_obj):
                     raise Exception(
                         f"User={valid_token.user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
                     )

@@ -4856,3 +4856,81 @@ async def test_key_model_list_applies_to_keys_with_a_stored_config(config):
         assert exc.value.type == ProxyErrorTypes.key_model_access_denied
 
     await check({"model": "gpt-4o-mini"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_admin", [False, True])
+@pytest.mark.parametrize("scim_active, allowed", [(False, False), (True, True), (None, True)])
+async def test_jwt_of_scim_deactivated_user_is_rejected(is_admin, scim_active, allowed):
+    """A JWT stops working with its user, for proxy admins too, and before a virtual key is registered for it."""
+    jwt_token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.signature"
+    jwt_handler = MagicMock()
+    jwt_handler.is_jwt.return_value = True
+    jwt_handler.auth_jwt = AsyncMock(return_value={"sub": "user1"})
+    jwt_handler.litellm_jwtauth = LiteLLM_JWTAuth(virtual_key_claim_field="sub", virtual_key_mapping_cache_ttl=300)
+    jwt_result = {
+        "is_proxy_admin": is_admin,
+        "team_object": None,
+        "user_object": LiteLLM_UserTable(
+            user_id="user1",
+            user_role="proxy_admin" if is_admin else "internal_user",
+            metadata={} if scim_active is None else {"scim_active": scim_active},
+        ),
+        "end_user_object": None,
+        "org_object": None,
+        "token": jwt_token,
+        "team_id": None,
+        "user_id": "user1",
+        "end_user_id": None,
+        "org_id": None,
+        "team_membership": None,
+        "jwt_claims": {"sub": "user1"},
+    }
+    mock_request = MagicMock()
+    mock_request.url.path = "/v1/chat/completions"
+    mock_request.method = "POST"
+    mock_request.headers = {"authorization": f"Bearer {jwt_token}"}
+    mock_request.query_params = {}
+    mock_request.state = SimpleNamespace()
+
+    with (
+        patch("litellm.proxy.proxy_server.general_settings", {"enable_jwt_auth": True}),
+        patch("litellm.proxy.proxy_server.premium_user", True),
+        patch("litellm.proxy.proxy_server.master_key", "sk-master"),
+        patch("litellm.proxy.proxy_server.prisma_client", MagicMock()),
+        patch("litellm.proxy.proxy_server.user_api_key_cache", DualCache()),
+        patch(
+            "litellm.proxy.proxy_server.proxy_logging_obj",
+            MagicMock(post_call_failure_hook=AsyncMock(return_value=None)),
+        ),
+        patch("litellm.proxy.proxy_server.jwt_handler", jwt_handler),
+        patch(
+            "litellm.proxy.auth.user_api_key_auth._resolve_jwt_to_virtual_key",
+            AsyncMock(
+                return_value=_PendingAutoRegister(
+                    claim_field="sub", claim_value="user1", cache_key="jwt_key_mapping:sub:user1"
+                )
+            ),
+        ),
+        patch("litellm.proxy.auth.user_api_key_auth.JWTAuthManager.auth_builder", AsyncMock(return_value=jwt_result)),
+        patch(
+            "litellm.proxy.auth.user_api_key_auth._auto_register_jwt_mapping", AsyncMock(return_value=None)
+        ) as auto_register,
+    ):
+        call = _user_api_key_auth_builder(
+            request=mock_request,
+            api_key=jwt_token,
+            azure_api_key_header="",
+            anthropic_api_key_header=None,
+            google_ai_studio_api_key_header=None,
+            azure_apim_header=None,
+            request_data={"model": "gpt-4o-mini"},
+        )
+        if allowed:
+            assert (await call).user_id == "user1"
+            return
+        with pytest.raises(ProxyException, match="deactivated via SCIM") as exc:
+            await call
+
+    assert str(exc.value.code) == "401"
+    auto_register.assert_not_awaited()
