@@ -11,6 +11,7 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ### Fixed
 - Security: a user deactivated through SCIM is now refused when they sign in with a JWT, proxy admins included. Only their virtual keys were blocked, so their JWT still worked and could create new keys. They get 401 until they are reactivated. A status change takes effect at the latest when the cached user expires, 60 seconds by default (ports https://github.com/BerriAI/litellm/pull/42064, #258)
+- Security: an MCP tool check whose permission lookup raises an error now allows no tools. It allowed every tool on the server, even for a key limited to a few. A custom auth that returns a `team_id` the proxy does not have keeps the tool limits it sets on the key; with `custom_auth_run_common_checks` on, such a caller gets no tools until the team exists (ports https://github.com/BerriAI/litellm/pull/59560, #258)
 
 ## [3.1.8] - 2026-12-25
 
