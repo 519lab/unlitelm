@@ -3984,3 +3984,31 @@ async def test_user_info_v2_lists_all_teams_to_admin_of_the_users_org(mocker, ad
     )
 
     assert found.teams == expected_teams
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_email", [False, True])
+async def test_user_metadata_update_drops_the_cached_user(mocker, by_email):
+    """Auth reads scim_active from the cached user, so an update must not leave the old copy behind."""
+    from litellm.proxy._types import LiteLLM_UserTable, UpdateUserRequest, UserAPIKeyAuth
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+    from litellm.proxy.management_endpoints.internal_user_endpoints import _update_single_user_helper
+
+    row = LiteLLM_UserTable(user_id="cached-user", user_email="cached@example.com", metadata={"scim_active": True})
+    prisma_client = mocker.MagicMock()
+    prisma_client.db.litellm_usertable.find_first = mocker.AsyncMock(return_value=row)
+    prisma_client.get_data = mocker.AsyncMock(return_value=[row])
+    prisma_client.update_data = mocker.AsyncMock(return_value={"user_id": "cached-user", "data": row})
+    cache = UserApiKeyCache()
+    await cache.async_set_cache(key="cached-user", value=row, model_type=LiteLLM_UserTable)
+    mocker.patch("litellm.proxy.proxy_server.prisma_client", prisma_client)
+    mocker.patch("litellm.proxy.proxy_server.user_api_key_cache", cache)
+    mocker.patch("litellm.proxy.proxy_server.proxy_logging_obj", None)
+
+    target = {"user_email": "cached@example.com"} if by_email else {"user_id": "cached-user"}
+    await _update_single_user_helper(
+        user_request=UpdateUserRequest(**target, metadata={"scim_active": False}),
+        user_api_key_dict=UserAPIKeyAuth(user_id="admin", user_role=LitellmUserRoles.PROXY_ADMIN),
+    )
+
+    assert await cache.async_get_cache(key="cached-user", model_type=LiteLLM_UserTable) is None

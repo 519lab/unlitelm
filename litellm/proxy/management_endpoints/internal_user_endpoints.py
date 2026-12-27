@@ -26,7 +26,7 @@ import litellm
 from litellm._logging import verbose_proxy_logger
 from litellm._uuid import uuid
 from litellm.proxy._types import *
-from litellm.proxy.auth.auth_checks import get_team_object, get_user_object
+from litellm.proxy.auth.auth_checks import _delete_cache_key_object, get_team_object, get_user_object
 from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 from litellm.proxy.common_utils.callback_utils import strip_callback_config
 from litellm.proxy.hooks.user_management_event_hooks import UserManagementEventHooks
@@ -1276,7 +1276,12 @@ async def _update_single_user_helper(
 
     Returns the updated user data or raises an exception on failure.
     """
-    from litellm.proxy.proxy_server import litellm_proxy_admin_name, prisma_client
+    from litellm.proxy.proxy_server import (
+        litellm_proxy_admin_name,
+        prisma_client,
+        proxy_logging_obj,
+        user_api_key_cache,
+    )
 
     if prisma_client is None:
         raise Exception("Not connected to DB!")
@@ -1392,6 +1397,12 @@ async def _update_single_user_helper(
         )
 
         await _invalidate_user_spend_counter_if_changed(non_default_values)
+        if "metadata" in data_json:
+            await _delete_cache_key_object(
+                hashed_token=non_default_values["user_id"],
+                user_api_key_cache=user_api_key_cache,
+                proxy_logging_obj=proxy_logging_obj,
+            )
         await _revoke_sessions_after_password_write(non_default_values, user_api_key_dict, litellm_changed_by)
 
     if response is None:

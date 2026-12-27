@@ -5939,3 +5939,53 @@ async def test_sync_user_role_and_teams_singular_claim_only_recognized_under_fla
     }
     assert mock_patch.call_args.kwargs["teams_ids_to_add_user_to"] == []
     assert user.teams == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_admin_scope_token_carries_its_stored_user_and_never_creates_one(monkeypatch, stored):
+    from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
+
+    monkeypatch.delenv("JWT_AUDIENCE", raising=False)
+    monkeypatch.delenv("JWT_PUBLIC_KEY_URL", raising=False)
+    issuer = "https://issuer.example.com"
+    jwks_url = f"{issuer}/keys"
+    private_key, jwk = _get_rsa_key_and_jwk(kid="admin-key")
+    jwt_handler = _get_jwt_handler_with_issuer_keys(
+        issuers=[{"issuer": issuer, "jwks_url": jwks_url, "audience": "my-audience"}],
+        keys_by_url={jwks_url: [jwk]},
+    )
+    jwt_handler.litellm_jwtauth.user_id_jwt_field = "sub"
+    jwt_handler.litellm_jwtauth.user_id_upsert = True
+    user_id = f"scope-admin-{stored}"
+    row = LiteLLM_UserTable(user_id=user_id, metadata={"scim_active": False}, organization_memberships=[])
+    prisma_client = MagicMock()
+    users = prisma_client.db.litellm_usertable
+    users.find_unique = AsyncMock(return_value=row if stored else None)
+    users.find_first = AsyncMock(return_value=None)
+    users.create = AsyncMock()
+
+    result = await JWTAuthManager.auth_builder(
+        api_key=_encode_rsa_jwt(
+            private_key=private_key,
+            issuer=issuer,
+            audience="my-audience",
+            kid="admin-key",
+            extra_claims={"sub": user_id, "scope": "litellm_proxy_admin"},
+        ),
+        jwt_handler=jwt_handler,
+        request_data={},
+        general_settings={},
+        route="/user/info",
+        prisma_client=prisma_client,
+        user_api_key_cache=UserApiKeyCache(),
+        parent_otel_span=None,
+        proxy_logging_obj=MagicMock(),
+    )
+
+    assert result["is_proxy_admin"] is True
+    assert result["user_id"] == user_id
+    assert (result["user_object"].metadata if stored else result["user_object"]) == (
+        {"scim_active": False} if stored else None
+    )
+    users.create.assert_not_awaited()

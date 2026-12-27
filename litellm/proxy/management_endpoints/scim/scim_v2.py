@@ -500,6 +500,16 @@ async def _set_scim_key_marker(where: Dict[str, str], marker: str, present: bool
     return len(affected_keys)
 
 
+async def _evict_cached_user(user_id: str) -> None:
+    from litellm.proxy.proxy_server import proxy_logging_obj, user_api_key_cache
+
+    await _delete_cache_key_object(
+        hashed_token=user_id,
+        user_api_key_cache=user_api_key_cache,
+        proxy_logging_obj=proxy_logging_obj,
+    )
+
+
 async def _set_user_keys_blocked(user_id: str, blocked: bool) -> int:
     return await _set_scim_key_marker({"user_id": user_id}, SCIM_BLOCKED_METADATA_KEY, blocked)
 
@@ -1225,6 +1235,7 @@ async def update_user(
             where={"user_id": user_id},
             data=update_data,
         )
+        await _evict_cached_user(user_id)
 
         if client_set_active:
             new_active = _scim_active_value(metadata)
@@ -1551,6 +1562,7 @@ async def patch_user(
             where={"user_id": user_id},
             data=update_data,
         )
+        await _evict_cached_user(user_id)
 
         if new_active is not None and new_active != (True if prev_active is None else prev_active):
             await _set_user_keys_blocked(user_id=user_id, blocked=not new_active)

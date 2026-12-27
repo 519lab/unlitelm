@@ -1158,11 +1158,13 @@ class MCPRequestHandler:
         Note: object_permission is automatically populated when the team is fetched via
         get_team_object() in litellm/proxy/auth/auth_checks.py
         """
-        from litellm.proxy.auth.auth_checks import get_team_object
+        from litellm.proxy.auth.auth_checks import TeamNotFoundError, get_team_object
         from litellm.proxy.proxy_server import (
+            general_settings,
             prisma_client,
             proxy_logging_obj,
             user_api_key_cache,
+            user_custom_auth,
         )
 
         verbose_logger.debug(
@@ -1175,13 +1177,23 @@ class MCPRequestHandler:
             return None
 
         # Get the team object (which has object_permission already loaded)
-        team_obj: Optional[LiteLLM_TeamTable] = await get_team_object(
-            team_id=user_api_key_auth.team_id,
-            prisma_client=prisma_client,
-            user_api_key_cache=user_api_key_cache,
-            parent_otel_span=user_api_key_auth.parent_otel_span,
-            proxy_logging_obj=proxy_logging_obj,
-        )
+        try:
+            team_obj: Optional[LiteLLM_TeamTable] = await get_team_object(
+                team_id=user_api_key_auth.team_id,
+                prisma_client=prisma_client,
+                user_api_key_cache=user_api_key_cache,
+                parent_otel_span=user_api_key_auth.parent_otel_span,
+                proxy_logging_obj=proxy_logging_obj,
+            )
+        except TeamNotFoundError:
+            # A custom auth may return a team ID of its own, only for attribution. Such a team has no permissions here.
+            if (
+                user_custom_auth is None
+                or general_settings.get("custom_auth_run_common_checks", False)
+                or user_api_key_auth.team_object_permission_id is not None
+            ):
+                raise
+            return None
 
         if not team_obj:
             return None
@@ -1202,7 +1214,8 @@ class MCPRequestHandler:
             user_api_key_auth: User auth
 
         Returns:
-            List[str] if restrictions exist, None if no restrictions (allow all)
+            List[str] if restrictions exist, None if no restrictions (allow all).
+            An empty list, which allows no tools, if the restrictions cannot be read.
         """
         if not user_api_key_auth:
             return None
@@ -1296,7 +1309,8 @@ class MCPRequestHandler:
 
         except Exception as e:
             verbose_logger.warning(f"Failed to get allowed tools for server: {str(e)}")
-            return None
+            # None means "no restrictions", so a failed lookup must not return it.
+            return []
 
     @staticmethod
     async def is_tool_allowed_for_server(
