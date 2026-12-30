@@ -58,7 +58,7 @@ class AlertingHangingRequestCheck:
             return
 
         request_metadata = get_litellm_metadata_from_kwargs(kwargs=request_data)
-        model = request_data.get("model", "")
+        model = request_data.get("model") or ""
         api_base: Optional[str] = None
 
         if request_data.get("deployment", None) is not None and isinstance(request_data["deployment"], dict):
