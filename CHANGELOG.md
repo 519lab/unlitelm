@@ -9,6 +9,9 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- A request sent without a `model` no longer leaves a "Task exception was never retrieved" traceback in the proxy log when the Slack hanging request alert is on. The caller already got the right 400 (#271)
+
 ## [3.1.10] - 2026-12-30
 
 ### Dependencies

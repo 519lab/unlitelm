@@ -124,6 +124,16 @@ class TestAlertingHangingRequestCheck:
         assert cached_data.team_alias == ""
 
     @pytest.mark.asyncio
+    async def test_add_request_to_hanging_request_check_null_model(self, hanging_request_checker):
+        """A request sent without a model reaches the check with model=None"""
+        await hanging_request_checker.add_request_to_hanging_request_check(
+            {"litellm_call_id": "no-model-request", "model": None}
+        )
+
+        cached_data = await hanging_request_checker.hanging_request_cache.async_get_cache(key="no-model-request")
+        assert cached_data.model == ""
+
+    @pytest.mark.asyncio
     async def test_send_hanging_request_alert(self, hanging_request_checker):
         """
         Test sending a hanging request alert.
