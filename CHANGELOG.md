@@ -9,6 +9,16 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [3.1.10] - 2026-12-30
+
+### Dependencies
+- Bump chardet,geventhttpclient,regex,resend (lockfile-only) (1bbe5db)
+- Bump python-engineio (lockfile-only) (05ea355)
+- Bump python-dotenv,regex,simple-websocket (lockfile-only) (1b069e9)
+- Bump coverage,geventhttpclient,imagesize,python-engineio,regex (lockfile-only) (e510aa0)
+- Bump pyarrow from 23.0.1 to 26.0.1 (91e6149)
+- Bump minimatch to 11.0.27 for GHSA-p9q2-3w37-w9wr (6d9e992)
+
 ## [3.1.9] - 2026-12-27
 
 ### Fixed
