@@ -9,6 +9,15 @@ release a version is based on is the `version` in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [3.1.11] - 2026-12-31
+
+### Fixed
+- A request sent without a `model` no longer leaves a "Task exception was never retrieved" traceback in the proxy log when the Slack hanging request alert is on. The caller already got the right 400 (#271)
+
+### Dependencies
+- Bump llm-sandbox,regex (lockfile-only) (9d6cc87)
+- Bump glob, ws and js-yaml for new npm advisories (16730c5)
+
 ## [3.1.10] - 2026-12-30
 
 ### Dependencies
